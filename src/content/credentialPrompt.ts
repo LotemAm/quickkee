@@ -28,15 +28,12 @@ export class CredentialPrompt {
   private metadata: CredentialPromptMetadata | null = null;
   private handlers: CredentialPromptHandlers | null = null;
   private dark = false;
+  private themeLoaded = false;
   private expiryTimer: ReturnType<typeof setTimeout> | null = null;
 
   constructor(options: CredentialPromptOptions = {}) {
     this.doc = options.doc ?? document;
     this.trustedAction = options.trustedAction ?? (event => event.isTrusted);
-    void loadSettings().then(settings => {
-      this.dark = resolvesDark(settings.theme, this.doc.defaultView);
-      if (this.root && this.metadata && this.handlers) this.render(this.metadata, this.handlers);
-    }).catch(() => {});
   }
 
   show(metadata: CredentialPromptMetadata, handlers: CredentialPromptHandlers): void {
@@ -50,6 +47,14 @@ export class CredentialPrompt {
     this.handlers = handlers;
     this.doc.body.appendChild(host);
     this.render(metadata, handlers);
+    if (!this.themeLoaded) {
+      // Read settings once, on first show, so frames that never show a prompt do no storage I/O.
+      this.themeLoaded = true;
+      void loadSettings().then(settings => {
+        this.dark = resolvesDark(settings.theme, this.doc.defaultView);
+        if (this.root && this.metadata && this.handlers) this.render(this.metadata, this.handlers);
+      }).catch(() => {});
+    }
     this.doc.addEventListener('keydown', this.onKeydown, true);
     this.expiryTimer = setTimeout(() => this.dismiss(), CREDENTIAL_CAPTURE_TTL_MS);
   }

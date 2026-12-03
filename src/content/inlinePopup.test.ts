@@ -250,3 +250,13 @@ describe('isPresentedToUser', () => {
     expect(isPresentedToUser(host, row)).toBe(false);
   });
 });
+
+test('reads settings only when a picker is first shown, once per frame', async () => {
+  const { showPopup, hidePopup } = await freshModule();
+  const get = vi.mocked(chrome.storage.local.get);
+  expect(get).not.toHaveBeenCalled();
+  showPopup(field(), entries, vi.fn());
+  hidePopup();
+  showPopup(field(), entries, vi.fn());
+  expect(get).toHaveBeenCalledOnce();
+});

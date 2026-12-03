@@ -15,6 +15,8 @@ let currentOnSelect: ((e: EntryStub) => void) | null = null;
 let rows: HTMLElement[] = [];
 let keydownBound = false;
 let dark = false;
+// Settings are read only once a picker is actually shown, so ordinary frames do no storage I/O.
+let themeLoaded = false;
 let progressTimer: ReturnType<typeof setInterval> | null = null;
 
 function updateProgressBars(): void {
@@ -30,10 +32,6 @@ function updateProgressBars(): void {
     if (fill) fill.style.width = `${(remainingMs / periodMs) * 100}%`;
   });
 }
-
-void loadSettings().then(s => {
-  dark = resolvesDark(s.theme);
-});
 
 const MIN_VISIBLE_PX = 4;
 
@@ -189,6 +187,14 @@ export function showPopup(field: HTMLElement, entries: EntryStub[], onSelect: (e
   currentOnSelect = onSelect;
   activeIndex = 0;
   render(shadow);
+  if (!themeLoaded) {
+    themeLoaded = true;
+    // The first picker may paint in the light palette for one frame, then re-render.
+    void loadSettings().then(s => {
+      dark = resolvesDark(s.theme);
+      if (root && currentEntries.length) render(root);
+    }).catch(() => {});
+  }
 
   if (progressTimer) clearInterval(progressTimer);
   progressTimer = entries.some(entry => entry.hasTotp && entry.totpPeriod)

@@ -169,3 +169,16 @@ test('expiry dismisses and removes the visible prompt', () => {
     expect(document.querySelector('[data-quickkee-credential-prompt]')).toBeNull();
   } finally { vi.useRealTimers(); }
 });
+
+test('reads settings only when first shown, once per prompt', () => {
+  const get = vi.fn(() => new Promise<Record<string, unknown>>(() => {}));
+  vi.stubGlobal('chrome', { storage: { local: { get } } });
+  try {
+    const prompt = new CredentialPrompt({ trustedAction: () => true });
+    expect(get).not.toHaveBeenCalled();
+    prompt.show(base, handlers());
+    prompt.show(base, handlers());
+    expect(get).toHaveBeenCalledOnce();
+    prompt.hide();
+  } finally { vi.unstubAllGlobals(); }
+});

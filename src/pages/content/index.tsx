@@ -11,15 +11,17 @@ import { extractCredentialCandidate, extractUsernameCandidate, SubmitGestureTrac
 import { CredentialPrompt } from '../../content/credentialPrompt';
 
 let filling = false;
-const credentialPrompt = new CredentialPrompt();
 const submitGestures = new SubmitGestureTracker();
 
 function eligibleTopPage(): boolean {
   return window.top === window && (location.protocol === 'http:' || location.protocol === 'https:');
 }
 
+// Save/update prompts appear only in eligible top pages; other frames never build one.
+const credentialPrompt = eligibleTopPage() ? new CredentialPrompt() : null;
+
 async function showPendingCredentialPrompt(): Promise<void> {
-  if (!eligibleTopPage() || credentialPrompt.isVisible()) return;
+  if (!credentialPrompt || credentialPrompt.isVisible()) return;
   const response = await sendToSW({ type: 'getPendingCredentialPrompt' });
   if (!response.ok || !response.prompt) return;
   hidePopup();
@@ -44,7 +46,6 @@ if (eligibleTopPage()) {
     const username = extractUsernameCandidate(event.target);
     if (username) void sendToSW({ type: 'stageCredentialUsername', username });
   }, true);
-  for (const delay of [0, 500, 1_500]) setTimeout(() => void showPendingCredentialPrompt(), delay);
 }
 
 function fillAndHide(fields: ReturnType<typeof findLoginFields>, username: string, password: string, totp?: string): void {
@@ -102,6 +103,8 @@ function toolbarLoginFields(): ReturnType<typeof findLoginFields> {
 chrome.runtime.onMessage.addListener((msg: { type: string; username?: string; password?: string; totp?: string; code?: string; number?: string; cardholderName?: string; cvv?: string; expires?: number | null }) => {
   if (msg.type === 'fill') fillAndHide(toolbarLoginFields(), msg.username ?? '', msg.password ?? '', msg.totp);
   if (msg.type === 'fillTotp') fillTotpAndHide(msg.code ?? '');
+  // The worker pushes this after a page load in a tab with a staged capture (no page-load polling).
+  if (msg.type === 'credentialPromptReady') void showPendingCredentialPrompt();
   if (msg.type === 'fillCard')
     fillCardAndHide(findCardFields(document), { number: msg.number ?? '', name: msg.cardholderName ?? '', cvv: msg.cvv ?? '', expires: msg.expires ?? null });
 });
@@ -115,7 +118,7 @@ document.addEventListener('focusin', ev => {
   if (!(el instanceof HTMLInputElement)) return;
   loginContext = null;
   hidePopup();
-  if (credentialPrompt.isVisible()) return;
+  if (credentialPrompt?.isVisible()) return;
 
   // Card fields take precedence over login-field detection so a field matching both
   // (e.g. a `type="password"` CVV input) is treated as a card field, not a login one.
