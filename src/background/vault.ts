@@ -312,11 +312,21 @@ export class Vault {
   cardSummariesForUrl(pageUrl: string): EntrySummary[] {
     const out: EntrySummary[] = [];
     for (const g of this.allGroups(this.root)) for (const e of g.entries) {
-      if (str(e.fields.get(CARD_FLAG_KEY)) !== '1') continue;
-      const url = str(e.fields.get('URL'));
-      if (!url || urlMatches(url, pageUrl)) out.push(this.toSummary(e));
+      if (str(e.fields.get(CARD_FLAG_KEY)) === '1' && this.availableForPage(e, pageUrl)) out.push(this.toSummary(e));
     }
     return out;
+  }
+
+  /** Whether a page at `pageUrl` may receive this entry: its URL matches, or it is a URL-less card. */
+  entryAvailableForPage(id: string, pageUrl: string): boolean {
+    const e = this.findEntry(id); if (!e) return false;
+    return this.availableForPage(e, pageUrl);
+  }
+
+  private availableForPage(e: kdbxweb.KdbxEntry, pageUrl: string): boolean {
+    const url = str(e.fields.get('URL'));
+    if (!url) return str(e.fields.get(CARD_FLAG_KEY)) === '1';
+    return urlMatches(url, pageUrl);
   }
 
   countForUrl(pageUrl: string): number {

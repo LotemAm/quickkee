@@ -739,6 +739,37 @@ test('cardSummariesForUrl: a card entry WITH a URL is still restricted to matchi
   expect(v.cardSummariesForUrl('https://totally-unrelated.example').map(s => s.id)).not.toContain(id);
 });
 
+describe('entryAvailableForPage', () => {
+  test('true for a login entry on a matching page', async () => {
+    const v = new Vault(); await v.open(fixture(), 'correct horse', null);
+    const id = v.entriesForUrl('https://github.com')[0].id;
+    expect(v.entryAvailableForPage(id, 'https://github.com/login')).toBe(true);
+  });
+
+  test('false for a login entry on a non-matching page', async () => {
+    const v = new Vault(); await v.open(fixture(), 'correct horse', null);
+    const id = v.entriesForUrl('https://github.com')[0].id;
+    expect(v.entryAvailableForPage(id, 'https://evil.example/')).toBe(false);
+  });
+
+  test('true for a URL-less card on any https page', async () => {
+    const v = new Vault(); await v.open(fixture(), 'correct horse', null);
+    const id = v.createEntry(v.getTree().groupId, { Title: 'Card', [CARD_FLAG_KEY]: '1' });
+    expect(v.entryAvailableForPage(id, 'https://evil.example/')).toBe(true);
+  });
+
+  test('false for a URL-less non-card entry', async () => {
+    const v = new Vault(); await v.open(fixture(), 'correct horse', null);
+    const id = v.createEntry(v.getTree().groupId, { Title: 'Plain' });
+    expect(v.entryAvailableForPage(id, 'https://evil.example/')).toBe(false);
+  });
+
+  test('false for an unknown id', async () => {
+    const v = new Vault(); await v.open(fixture(), 'correct horse', null);
+    expect(v.entryAvailableForPage('does-not-exist', 'https://github.com/login')).toBe(false);
+  });
+});
+
 test('cardSummariesForUrl excludes non-card entries regardless of URL match', async () => {
   const v = new Vault(); await v.open(fixture(), 'correct horse', null);
   expect(v.cardSummariesForUrl('https://github.com/login')).toHaveLength(0);

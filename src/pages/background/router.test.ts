@@ -885,6 +885,52 @@ describe('fillRequest', () => {
   });
 });
 
+describe('getEntry sender scope', () => {
+  const panelSender = { url: 'chrome-extension://quickkee/src/pages/panel/index.html' } as chrome.runtime.MessageSender;
+  const contentSenderAt = (url: string) => ({
+    url, frameId: 3, documentId: 'document-3', tab: { id: 7, url },
+  }) as chrome.runtime.MessageSender;
+
+  test('an extension page may read any entry', async () => {
+    const { ctx, handle_ } = makeCtx();
+    await unlockHappyPath(handle_);
+    const id = ctx.vault.entriesForUrl('https://github.com')[0].id;
+    expect(await handle_({ type: 'getEntry', entryId: id }, panelSender)).toEqual({ ok: true, entry: ctx.vault.getEntry(id) });
+  });
+
+  test('a content script may read an entry for its own site', async () => {
+    const { ctx, handle_ } = makeCtx();
+    await unlockHappyPath(handle_);
+    const id = ctx.vault.entriesForUrl('https://github.com')[0].id;
+    expect(await handle_({ type: 'getEntry', entryId: id }, contentSenderAt('https://github.com/login')))
+      .toEqual({ ok: true, entry: ctx.vault.getEntry(id) });
+  });
+
+  test('a content script on another site is forbidden', async () => {
+    const { ctx, handle_ } = makeCtx();
+    await unlockHappyPath(handle_);
+    const id = ctx.vault.entriesForUrl('https://github.com')[0].id;
+    expect(await handle_({ type: 'getEntry', entryId: id }, contentSenderAt('https://evil.example/')))
+      .toEqual({ ok: false, error: 'forbidden' });
+  });
+
+  test('a URL-less card is available to a content script on any site', async () => {
+    const { ctx, handle_ } = makeCtx();
+    await unlockHappyPath(handle_);
+    const id = ctx.vault.createEntry(ctx.vault.getTree().groupId, { Title: 'Card' });
+    ctx.vault.updateEntry(id, { [CARD_FLAG_KEY]: '1' });
+    expect(await handle_({ type: 'getEntry', entryId: id }, contentSenderAt('https://evil.example/')))
+      .toEqual({ ok: true, entry: ctx.vault.getEntry(id) });
+  });
+
+  test('a sender without a URL is forbidden', async () => {
+    const { ctx, handle_ } = makeCtx();
+    await unlockHappyPath(handle_);
+    const id = ctx.vault.entriesForUrl('https://github.com')[0].id;
+    expect(await handle_({ type: 'getEntry', entryId: id }, {})).toEqual({ ok: false, error: 'forbidden' });
+  });
+});
+
 describe('panel-only Notes reads', () => {
   const panel = { url: 'chrome-extension://quickkee/src/pages/panel/index.html' } as chrome.runtime.MessageSender;
 

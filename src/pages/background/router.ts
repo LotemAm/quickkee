@@ -55,15 +55,19 @@ export function depsFor(ctx: SwContext, src: CloudFileSource): SyncDeps {
     isCurrent: () => ctx.getCurrentSource() === src };
 }
 
-function isExtensionPage(sender: chrome.runtime.MessageSender, ...pages: Array<'popup' | 'panel' | 'options'>): boolean {
+function isOwnExtensionPage(sender: chrome.runtime.MessageSender): boolean {
   if (!sender.url) return false;
   try {
     const url = new URL(sender.url);
-    if (url.protocol !== 'chrome-extension:' && url.protocol !== 'moz-extension:') return false;
-    if (url.protocol === 'chrome-extension:' && url.hostname !== chrome.runtime.id) return false;
-    const path = url.pathname;
-    return pages.some(page => path.endsWith(`/src/pages/${page}/index.html`));
+    if (url.protocol === 'moz-extension:') return true;
+    return url.protocol === 'chrome-extension:' && url.hostname === chrome.runtime.id;
   } catch { return false; }
+}
+
+function isExtensionPage(sender: chrome.runtime.MessageSender, ...pages: Array<'popup' | 'panel' | 'options'>): boolean {
+  if (!sender.url || !isOwnExtensionPage(sender)) return false;
+  const path = new URL(sender.url).pathname;
+  return pages.some(page => path.endsWith(`/src/pages/${page}/index.html`));
 }
 
 function validSecretBytes(bytes: number[], expectedLength?: number): boolean {
@@ -400,6 +404,9 @@ export function makeRouter(ctx: SwContext) {
       case 'getCardEntrySummariesForUrl':
         return ctx.vault.isOpen() ? { ok: true, summaries: ctx.vault.cardSummariesForUrl(req.url) } : { ok: false, error: 'locked' };
       case 'getEntry':
+        if (!isOwnExtensionPage(sender) &&
+            (!sender.url || !ctx.vault.isOpen() || !ctx.vault.entryAvailableForPage(req.entryId, sender.url)))
+          return { ok: false, error: 'forbidden' };
         return { ok: true, entry: ctx.vault.getEntry(req.entryId) };
       case 'getEntryNotes': {
         if (!isExtensionPage(sender, 'panel')) return { ok: false, error: 'forbidden' };
