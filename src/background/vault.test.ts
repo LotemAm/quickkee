@@ -1087,3 +1087,21 @@ describe('creation expiry', () => {
     expect(raw.fields.get('Password')).toBeInstanceOf(kdbxweb.ProtectedValue);
   });
 });
+
+test('concurrent serialize calls each produce a file that reopens', async () => {
+  const v = new Vault(); await v.open(fixture(), 'correct horse', null);
+  const outputs = await Promise.all([v.serialize(), v.serialize(), v.serialize()]);
+  for (const bytes of outputs) {
+    const db = await kdbxweb.Kdbx.load(bytes, new kdbxweb.Credentials(kdbxweb.ProtectedValue.fromString('correct horse')));
+    expect(db.meta.name).toBe('QuickKee Test');
+  }
+});
+
+test('a serialize queued behind another fails if the session ends before it runs', async () => {
+  const v = new Vault(); await v.open(fixture(), 'correct horse', null);
+  const first = v.serialize();
+  const second = v.serialize();
+  v.lock();
+  await first.catch(() => undefined); // the in-flight save may finish or fail; it must not hang
+  await expect(second).rejects.toThrow(/staleSession|locked/);
+});

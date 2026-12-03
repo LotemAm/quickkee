@@ -49,6 +49,8 @@ export class Vault {
   private creds: kdbxweb.Credentials | null = null;
   private generation = 0;
   private version = 0;
+  /** kdbxweb's save() mutates shared header salts across awaits; never run two at once. */
+  private serializeTail: Promise<unknown> = Promise.resolve();
   dirty = false;
 
   /** Create encrypted bytes without changing the currently open vault. */
@@ -531,7 +533,14 @@ export class Vault {
   }
 
   async serialize(): Promise<ArrayBuffer> {
-    if (!this.db) throw new Error('locked');
-    return this.db.save();
+    const db = this.db;
+    if (!db) throw new Error('locked');
+    const run = this.serializeTail.then(() => {
+      // A lock or another open while queued must not serialize a different database.
+      if (this.db !== db) throw new Error('staleSession');
+      return db.save();
+    });
+    this.serializeTail = run.catch(() => undefined);
+    return run;
   }
 }
