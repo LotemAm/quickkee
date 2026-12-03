@@ -6,6 +6,7 @@ import { useStatus } from '../../shared/useStatus';
 import { useSessionLifetime } from '../../shared/useSessionLifetime';
 import { useVaultActivity } from '../../shared/useVaultActivity';
 import { UnlockScreen } from '../../shared/UnlockScreen';
+import { StatusPending } from '../../shared/StatusPending';
 import { sendToSW } from '../../shared/messages';
 import { lockVault } from '../../shared/lockVault';
 import { loadSettings } from '../../shared/settings';
@@ -140,10 +141,14 @@ function GroupTree({ node, ops, depth = 0 }: { node: TreeNode; ops: GroupOps; de
 }
 
 export function Panel() {
-  const { locked, dirty, refresh, sessionKey } = useStatus();
+  const { locked, known, dirty, refresh, sessionKey } = useStatus();
   useVaultActivity(!locked);
   const [unlockNotice, setUnlockNotice] = useState('');
   useEffect(() => { void loadSettings().then(s => applyTheme(s.theme)); }, []);
+  if (!known) return (
+    <div className="min-h-screen flex flex-col justify-center" style={{ background: 'var(--bg)' }}>
+      <StatusPending />
+    </div>);
   if (locked) return (
     <div className="min-h-screen flex flex-col justify-center" style={{ background: 'var(--bg)' }}>
       <UnlockScreen onUnlocked={notice => {

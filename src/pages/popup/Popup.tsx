@@ -4,6 +4,7 @@ import { useStatus } from '../../shared/useStatus';
 import { useSessionLifetime } from '../../shared/useSessionLifetime';
 import { useVaultActivity } from '../../shared/useVaultActivity';
 import { UnlockScreen } from '../../shared/UnlockScreen';
+import { StatusPending } from '../../shared/StatusPending';
 import { sendToSW } from '../../shared/messages';
 import { lockVault } from '../../shared/lockVault';
 import { loadSettings } from '../../shared/settings';
@@ -33,10 +34,11 @@ function buildGroupNames(node: TreeNode, map: Map<string, string> = new Map()) {
 }
 
 export function Popup() {
-  const { locked, dirty, refresh, sessionKey } = useStatus();
+  const { locked, known, dirty, refresh, sessionKey } = useStatus();
   useVaultActivity(!locked);
   const [unlockNotice, setUnlockNotice] = useState('');
   useEffect(() => { void loadSettings().then(s => applyTheme(s.theme)); }, []);
+  if (!known) return <StatusPending />;
   if (locked || !sessionKey) return <UnlockScreen onUnlocked={notice => {
     setUnlockNotice(notice ?? '');
     void refresh();

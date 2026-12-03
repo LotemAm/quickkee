@@ -1,10 +1,14 @@
 import { useEffect, useState, useCallback, useRef } from 'react';
 import { VAULT_STATUS_PORT, isVaultStatusMessage, type VaultStatusRequest } from './vaultStatus';
 
-const lockedStatus = { locked: true, dbName: undefined as string | undefined, dirty: false, sessionKey: null as string | null };
+// `known` stays false until the worker answers, so roots can avoid mounting UnlockScreen (and its I/O) early.
+const pendingStatus = { locked: true, known: false, dbName: undefined as string | undefined, dirty: false, sessionKey: null as string | null };
+const lockedStatus = { ...pendingStatus, known: true };
+/** Worst-case wait for the first snapshot before treating the vault as locked. */
+export const STATUS_PENDING_FALLBACK_MS = 2_000;
 
 export function useStatus() {
-  const [status, setStatus] = useState(lockedStatus);
+  const [status, setStatus] = useState(pendingStatus);
   const refreshRef = useRef<() => Promise<void>>(() => Promise.resolve());
   const connectionNumber = useRef(0);
   const refresh = useCallback(() => refreshRef.current(), []);
@@ -16,7 +20,8 @@ export function useStatus() {
 
     function connect() {
       if (!active || current) return;
-      setStatus(lockedStatus);
+      // A known locked status survives reconnects (e.g. on focus) so UnlockScreen is not remounted.
+      setStatus(s => s.known ? s : pendingStatus);
       try {
         const port = chrome.runtime.connect({ name: VAULT_STATUS_PORT });
         const connection = ++connectionNumber.current;
@@ -26,9 +31,14 @@ export function useStatus() {
         let generation = -1;
         const pending = new Map<number, () => void>();
         const isCurrent = () => active && !obsolete && current?.port === port;
+        // A slow or broken worker must not leave the UI on the pending shell forever.
+        const fallback = setTimeout(() => {
+          if (isCurrent()) setStatus(s => s.known ? s : lockedStatus);
+        }, STATUS_PENDING_FALLBACK_MS);
         const dispose = () => {
           // Invalidate before disconnect: Chrome/test adapters may call back synchronously.
           obsolete = true;
+          clearTimeout(fallback);
           if (current?.port === port) current = null;
           port.onMessage.removeListener(onMessage);
           port.onDisconnect.removeListener(onDisconnect);
@@ -51,7 +61,8 @@ export function useStatus() {
           if (snapshot.sequence > sequence && snapshot.generation >= generation) {
             sequence = snapshot.sequence;
             generation = snapshot.generation;
-            setStatus({ locked: snapshot.locked, dbName: snapshot.dbName, dirty: snapshot.dirty,
+            clearTimeout(fallback);
+            setStatus({ locked: snapshot.locked, known: true, dbName: snapshot.dbName, dirty: snapshot.dirty,
               sessionKey: snapshot.locked ? null : `${workerIdentity}:${generation}:${connection}` });
           }
           // An unchanged snapshot has the same sequence but must still complete refresh().

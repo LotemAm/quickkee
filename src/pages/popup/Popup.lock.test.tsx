@@ -4,9 +4,9 @@ import type { Request } from '../../shared/messages';
 import type { EntryView, TreeNode } from '../../shared/entry';
 import type { ScannedPageTotp } from './scanVisibleTabForTotp';
 
-const mocks = vi.hoisted(() => ({ send: vi.fn(), scan: vi.fn(), writeDraft: vi.fn(), clearDraft: vi.fn(), copy: vi.fn() }));
+const mocks = vi.hoisted(() => ({ send: vi.fn(), scan: vi.fn(), writeDraft: vi.fn(), clearDraft: vi.fn(), copy: vi.fn(), unlockRender: vi.fn() }));
 vi.mock('../../shared/messages', () => ({ sendToSW: mocks.send }));
-vi.mock('../../shared/UnlockScreen', () => ({ UnlockScreen: () => <button>Unlock</button> }));
+vi.mock('../../shared/UnlockScreen', () => ({ UnlockScreen: () => { mocks.unlockRender(); return <button>Unlock</button>; } }));
 vi.mock('../../shared/settings', () => ({ loadSettings: async () => ({ theme: 'system', clipboardClearSeconds: 30,
   pwgen: { length: 20, lower: true, upper: true, digits: true, symbols: true } }) }));
 vi.mock('../../shared/theme', () => ({ applyTheme: vi.fn() }));
@@ -55,6 +55,7 @@ function respond(request: Request) {
 beforeEach(() => {
   onMessage = event(); onDisconnect = event();
   mocks.copy.mockReset();
+  mocks.unlockRender.mockReset();
   mocks.send.mockReset().mockImplementation(async (request: Request) => respond(request));
   mocks.scan.mockReset().mockResolvedValue(scanned);
   mocks.writeDraft.mockReset().mockResolvedValue(undefined);
@@ -64,6 +65,23 @@ beforeEach(() => {
   tabs: { query: async () => [{ id: 1, url: entry.url }], onActivated: event(), onUpdated: event() } });
 });
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
+
+test('shows the pending shell until the first snapshot and never mounts UnlockScreen when it is unlocked', async () => {
+  render(<Popup />);
+  expect(screen.getByTestId('status-pending')).toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: 'Unlock' })).not.toBeInTheDocument();
+  transition(false);
+  await screen.findByText('Private login');
+  expect(screen.queryByTestId('status-pending')).not.toBeInTheDocument();
+  expect(mocks.unlockRender).not.toHaveBeenCalled();
+});
+
+test('a locked first snapshot replaces the pending shell with UnlockScreen', () => {
+  render(<Popup />);
+  transition(true);
+  expect(screen.queryByTestId('status-pending')).not.toBeInTheDocument();
+  expect(screen.getByRole('button', { name: 'Unlock' })).toBeVisible();
+});
 
 test.each(['lock', 'disconnect'])('%s unmounts visible TOTP, entries and search state', async reason => {
   render(<Popup />); transition(false);

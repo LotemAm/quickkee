@@ -1,5 +1,5 @@
 import { act, renderHook } from '@testing-library/react';
-import { useStatus } from './useStatus';
+import { STATUS_PENDING_FALLBACK_MS, useStatus } from './useStatus';
 import { VAULT_STATUS_PORT, type VaultStatusSnapshot } from './vaultStatus';
 
 function event() {
@@ -29,16 +29,51 @@ afterEach(() => { vi.unstubAllGlobals(); vi.useRealTimers(); });
 
 test('starts locked, receives ordered lock/reopen and does not key edits as new sessions', () => {
   const { result } = renderHook(useStatus);
-  expect(result.current).toMatchObject({ locked: true, sessionKey: null });
+  expect(result.current).toMatchObject({ locked: true, known: false, sessionKey: null });
   expect(connect).toHaveBeenCalledWith({ name: VAULT_STATUS_PORT });
   act(() => snapshot(ports[0]));
-  expect(result.current).toMatchObject({ locked: false, sessionKey: 'worker:1:1' });
+  expect(result.current).toMatchObject({ locked: false, known: true, sessionKey: 'worker:1:1' });
   act(() => snapshot(ports[0], { dirty: true, sequence: 2 }));
   expect(result.current).toMatchObject({ dirty: true, sessionKey: 'worker:1:1' });
   act(() => snapshot(ports[0], { locked: true, generation: 2, sequence: 3 }));
   expect(result.current).toMatchObject({ locked: true, sessionKey: null });
   act(() => snapshot(ports[0], { generation: 3, sequence: 4 }));
   expect(result.current.sessionKey).toBe('worker:3:1');
+});
+
+test('falls back to known locked when no snapshot arrives, then a late snapshot still unlocks', () => {
+  vi.useFakeTimers();
+  const { result } = renderHook(useStatus);
+  act(() => vi.advanceTimersByTime(STATUS_PENDING_FALLBACK_MS - 1));
+  expect(result.current).toMatchObject({ locked: true, known: false });
+  act(() => vi.advanceTimersByTime(1));
+  expect(result.current).toMatchObject({ locked: true, known: true, sessionKey: null });
+  act(() => snapshot(ports[0]));
+  expect(result.current).toMatchObject({ locked: false, known: true, sessionKey: 'worker:1:1' });
+});
+
+test('a snapshot before the fallback deadline is not overridden by it', () => {
+  vi.useFakeTimers();
+  const { result } = renderHook(useStatus);
+  act(() => snapshot(ports[0]));
+  act(() => vi.advanceTimersByTime(STATUS_PENDING_FALLBACK_MS * 2));
+  expect(result.current).toMatchObject({ locked: false, known: true, sessionKey: 'worker:1:1' });
+});
+
+test('a disconnect before any snapshot is known locked immediately', () => {
+  const { result } = renderHook(useStatus);
+  expect(result.current.known).toBe(false);
+  act(() => ports[0].onDisconnect.fire());
+  expect(result.current).toMatchObject({ locked: true, known: true, sessionKey: null });
+});
+
+test('a reconnect after a known lock stays known instead of returning to pending', () => {
+  const { result } = renderHook(useStatus);
+  act(() => snapshot(ports[0]));
+  act(() => ports[0].onDisconnect.fire());
+  act(() => window.dispatchEvent(new Event('focus')));
+  expect(connect).toHaveBeenCalledTimes(2);
+  expect(result.current).toMatchObject({ locked: true, known: true });
 });
 
 test('ignores older sequences and obsolete worker identities on a live connection', () => {
