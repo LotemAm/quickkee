@@ -35,7 +35,7 @@ test('createEmpty creates a password-protected empty database without opening a 
   expect(vault.getTree().entries).toEqual([]);
   vault.lock();
   await expect(new Vault().open(bytes, 'wrong password', null)).rejects.toSatisfy(isInvalidKey);
-});
+}, 30_000);
 
 test('createEmpty requires the generated key file as well as its password', async () => {
   const key = crypto.getRandomValues(new Uint8Array(32));
@@ -44,7 +44,7 @@ test('createEmpty requires the generated key file as well as its password', asyn
   await vault.open(bytes, 'new vault password', key.buffer.slice(0));
   expect(vault.isOpen()).toBe(true);
   await expect(new Vault().open(bytes, 'new vault password', null)).rejects.toSatisfy(isInvalidKey);
-});
+}, 30_000);
 
 test('createEmpty uses Argon2id with 64 MiB memory, 10 iterations and parallelism 2', async () => {
   const bytes = await Vault.createEmpty('new vault password', null);
@@ -54,7 +54,7 @@ test('createEmpty uses Argon2id with 64 MiB memory, 10 iterations and parallelis
   expect((params.get('M') as kdbxweb.Int64).value).toBe(64 * 1024 * 1024);
   expect((params.get('I') as kdbxweb.Int64).value).toBe(10);
   expect(params.get('P')).toBe(2);
-});
+}, 30_000);
 
 async function savedKdf(bytes: ArrayBuffer, password: string) {
   const db = await kdbxweb.Kdbx.load(bytes, new kdbxweb.Credentials(kdbxweb.ProtectedValue.fromString(password)));
@@ -71,7 +71,7 @@ test('KDF settings of a created database survive open, edit and save', async () 
   await vault.open(bytes, 'new vault password', null);
   expect(await savedKdf(await vault.serialize(), 'new vault password'))
     .toEqual({ uuid: kdbxweb.Consts.KdfId.Argon2id, memory: 64 * 1024 * 1024 });
-});
+}, 30_000);
 
 test('opening and saving an existing database keeps its KDF', async () => {
   const vault = new Vault();

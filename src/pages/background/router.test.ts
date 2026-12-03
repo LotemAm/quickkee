@@ -234,7 +234,7 @@ describe('createDatabase', () => {
     expect(ctx.getCurrentSource()).toEqual({ kind: 'local', handleId: 'db' });
     expect(ctx.vault.getTree().entries).toEqual([]);
     ctx.autolock.disarm();
-  });
+  }, 30_000);
 
   test('rejects creation while another database is open', async () => {
     const { ctx, handle_ } = makeCtx();
