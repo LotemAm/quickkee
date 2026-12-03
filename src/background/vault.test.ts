@@ -46,6 +46,40 @@ test('createEmpty requires the generated key file as well as its password', asyn
   await expect(new Vault().open(bytes, 'new vault password', null)).rejects.toSatisfy(isInvalidKey);
 });
 
+test('createEmpty uses Argon2id with 64 MiB memory, 10 iterations and parallelism 2', async () => {
+  const bytes = await Vault.createEmpty('new vault password', null);
+  const db = await kdbxweb.Kdbx.load(bytes, new kdbxweb.Credentials(kdbxweb.ProtectedValue.fromString('new vault password')));
+  const params = db.header.kdfParameters!;
+  expect(Buffer.from(params.get('$UUID') as ArrayBuffer).toString('base64')).toBe(kdbxweb.Consts.KdfId.Argon2id);
+  expect((params.get('M') as kdbxweb.Int64).value).toBe(64 * 1024 * 1024);
+  expect((params.get('I') as kdbxweb.Int64).value).toBe(10);
+  expect(params.get('P')).toBe(2);
+});
+
+async function savedKdf(bytes: ArrayBuffer, password: string) {
+  const db = await kdbxweb.Kdbx.load(bytes, new kdbxweb.Credentials(kdbxweb.ProtectedValue.fromString(password)));
+  const params = db.header.kdfParameters!;
+  return {
+    uuid: Buffer.from(params.get('$UUID') as ArrayBuffer).toString('base64'),
+    memory: (params.get('M') as kdbxweb.Int64).value,
+  };
+}
+
+test('KDF settings of a created database survive open, edit and save', async () => {
+  const bytes = await Vault.createEmpty('new vault password', null);
+  const vault = new Vault();
+  await vault.open(bytes, 'new vault password', null);
+  expect(await savedKdf(await vault.serialize(), 'new vault password'))
+    .toEqual({ uuid: kdbxweb.Consts.KdfId.Argon2id, memory: 64 * 1024 * 1024 });
+});
+
+test('opening and saving an existing database keeps its KDF', async () => {
+  const vault = new Vault();
+  await vault.open(fixture(), 'correct horse', null);
+  const original = await savedKdf(fixture(), 'correct horse');
+  expect(await savedKdf(await vault.serialize(), 'correct horse')).toEqual(original);
+});
+
 test('Notes read returns exact text without changing vault state or broad projections', async () => {
   const v = new Vault(); await v.open(fixture(), 'correct horse', null);
   const id = v.entriesForUrl('https://github.com')[0].id;

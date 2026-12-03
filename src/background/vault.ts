@@ -37,6 +37,10 @@ export interface PreparedOpen {
   discard(): void;
 }
 
+/** KDF for databases QuickKee creates. KDBX 4 Argon2id, readable by KeePass 2.48+, KeePassXC, KeePassDX, Keepass2Android.
+ *  Existing databases keep their own settings; never apply this when opening or saving them. */
+export const NEW_DATABASE_KDF = { memoryBytes: 64 * 1024 * 1024, iterations: 10, parallelism: 2 } as const;
+
 export class Vault {
   private static readonly prepared = new WeakMap<PreparedOpen, {
     owner: Vault; candidate: Vault; generation: number; version: number; busy: boolean;
@@ -52,7 +56,15 @@ export class Vault {
     registerArgon2();
     registerXmlParser();
     const credentials = new kdbxweb.Credentials(kdbxweb.ProtectedValue.fromString(password), keyFile);
-    return kdbxweb.Kdbx.create(credentials, 'QuickKee').save();
+    const db = kdbxweb.Kdbx.create(credentials, 'QuickKee');
+    db.setKdf(kdbxweb.Consts.KdfId.Argon2id);
+    const params = db.header.kdfParameters;
+    if (!params) throw new Error('kdf parameters missing');
+    const { UInt32, UInt64 } = kdbxweb.VarDictionary.ValueType;
+    params.set('M', UInt64, kdbxweb.Int64.from(NEW_DATABASE_KDF.memoryBytes));
+    params.set('I', UInt64, kdbxweb.Int64.from(NEW_DATABASE_KDF.iterations));
+    params.set('P', UInt32, NEW_DATABASE_KDF.parallelism);
+    return db.save();
   }
 
   /** Live mutations are independent of lifecycle identity and persisted KeePass times. */
