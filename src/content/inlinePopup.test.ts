@@ -222,6 +222,28 @@ describe('isPresentedToUser', () => {
     expect(isPresentedToUser(host, row)).toBe(false);
   });
 
+  test('true when a row is partly clipped but a visible slice is topmost (hit-tested at the slice center)', async () => {
+    const { isPresentedToUser } = await freshModule();
+    // innerHeight is 768: rows 760..780 leave an 8px visible slice (760..768).
+    stubRect({ top: 760, y: 760, bottom: 780 });
+    expect(isPresentedToUser(host, row)).toBe(true);
+    expect(document.elementFromPoint).toHaveBeenCalledWith(60, 764);
+  });
+
+  test('false when the row is entirely outside the viewport', async () => {
+    const { isPresentedToUser } = await freshModule();
+    stubRect({ top: 800, y: 800, bottom: 820 });
+    expect(isPresentedToUser(host, row)).toBe(false);
+    expect(document.elementFromPoint).not.toHaveBeenCalled();
+  });
+
+  test('false when less than 4px of the row is visible', async () => {
+    const { isPresentedToUser } = await freshModule();
+    stubRect({ top: 765, y: 765, bottom: 785 });
+    expect(isPresentedToUser(host, row)).toBe(false);
+    expect(document.elementFromPoint).not.toHaveBeenCalled();
+  });
+
   test('false when checkVisibility reports the host as not visible', async () => {
     const { isPresentedToUser } = await freshModule();
     (host as VisibilityHost).checkVisibility = vi.fn(() => false);

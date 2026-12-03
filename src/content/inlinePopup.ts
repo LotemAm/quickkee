@@ -35,9 +35,12 @@ void loadSettings().then(s => {
   dark = resolvesDark(s.theme);
 });
 
+const MIN_VISIBLE_PX = 4;
+
 /** A row may be selected only if the user can actually see the picker there:
- * host attached and rendered, no ancestor transparent, row laid out inside the
- * viewport, and the host is the topmost element at the row's center. */
+ * host attached and rendered, no ancestor transparent, at least a 4px-by-4px slice
+ * of the row inside the viewport, and the host is the topmost element at the
+ * center of that visible slice. */
 export function isPresentedToUser(pickerHost: HTMLElement, row: HTMLElement): boolean {
   const doc = pickerHost.ownerDocument;
   const view = doc.defaultView;
@@ -48,10 +51,13 @@ export function isPresentedToUser(pickerHost: HTMLElement, row: HTMLElement): bo
   }
   if (typeof pickerHost.checkVisibility === 'function' &&
       !pickerHost.checkVisibility({ opacityProperty: true, visibilityProperty: true, contentVisibilityAuto: true })) return false;
+  // A row partly clipped (e.g. by a small iframe) is still visible; require a usable visible
+  // slice and hit-test at its center rather than at the row's full center.
   const rect = row.getBoundingClientRect();
-  if (rect.width <= 0 || rect.height <= 0) return false;
-  const x = rect.left + rect.width / 2, y = rect.top + rect.height / 2;
-  if (x < 0 || y < 0 || x >= view.innerWidth || y >= view.innerHeight) return false;
+  const left = Math.max(rect.left, 0), right = Math.min(rect.left + rect.width, view.innerWidth);
+  const top = Math.max(rect.top, 0), bottom = Math.min(rect.top + rect.height, view.innerHeight);
+  if (right - left < MIN_VISIBLE_PX || bottom - top < MIN_VISIBLE_PX) return false;
+  const x = (left + right) / 2, y = (top + bottom) / 2;
   return typeof doc.elementFromPoint === 'function' && doc.elementFromPoint(x, y) === pickerHost;
 }
 
