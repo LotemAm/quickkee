@@ -4,15 +4,23 @@ function loginTokens(input: HTMLInputElement): string[] {
   return input.autocomplete.toLowerCase().split(/\s+/);
 }
 
+/** True when neither `el` nor any ancestor is hidden by the `hidden` attribute,
+ * `display: none`, or `visibility: hidden | collapse`. */
+export function isVisiblyRendered(el: Element): boolean {
+  const view = el.ownerDocument.defaultView;
+  for (let element: Element | null = el; element; element = element.parentElement) {
+    const style = view?.getComputedStyle(element);
+    if (element.hasAttribute('hidden') || style?.display === 'none' ||
+        style?.visibility === 'hidden' || style?.visibility === 'collapse') return false;
+  }
+  return true;
+}
+
 function eligibleLoginInput(input: HTMLInputElement): boolean {
   if (!input.isConnected || input.matches(':disabled') || input.readOnly ||
       !['text', 'email', 'tel', 'password'].includes(input.type)) return false;
   if (loginTokens(input).some(token => token === 'one-time-code' || token.startsWith('cc-'))) return false;
-  for (let element: Element | null = input; element; element = element.parentElement) {
-    const style = input.ownerDocument.defaultView?.getComputedStyle(element);
-    if (element.hasAttribute('hidden') || style?.display === 'none' ||
-        style?.visibility === 'hidden' || style?.visibility === 'collapse') return false;
-  }
+  if (!isVisiblyRendered(input)) return false;
   return true;
 }
 
@@ -194,14 +202,18 @@ export interface CardFields {
   cvv: HTMLInputElement | null;
 }
 
+function firstVisible<T extends Element>(doc: Document, selector: string): T | null {
+  return Array.from(doc.querySelectorAll<T>(selector)).find(isVisiblyRendered) ?? null;
+}
+
 export function findCardFields(doc: Document): CardFields {
   return {
-    number: doc.querySelector<HTMLInputElement>('input[autocomplete="cc-number"]'),
-    name: doc.querySelector<HTMLInputElement>('input[autocomplete="cc-name"]'),
-    exp: doc.querySelector<HTMLInputElement>('input[autocomplete="cc-exp"]'),
-    expMonth: doc.querySelector<Fillable>('input[autocomplete="cc-exp-month"], select[autocomplete="cc-exp-month"]'),
-    expYear: doc.querySelector<Fillable>('input[autocomplete="cc-exp-year"], select[autocomplete="cc-exp-year"]'),
-    cvv: doc.querySelector<HTMLInputElement>('input[autocomplete="cc-csc"]'),
+    number: firstVisible<HTMLInputElement>(doc, 'input[autocomplete="cc-number"]'),
+    name: firstVisible<HTMLInputElement>(doc, 'input[autocomplete="cc-name"]'),
+    exp: firstVisible<HTMLInputElement>(doc, 'input[autocomplete="cc-exp"]'),
+    expMonth: firstVisible<Fillable>(doc, 'input[autocomplete="cc-exp-month"], select[autocomplete="cc-exp-month"]'),
+    expYear: firstVisible<Fillable>(doc, 'input[autocomplete="cc-exp-year"], select[autocomplete="cc-exp-year"]'),
+    cvv: firstVisible<HTMLInputElement>(doc, 'input[autocomplete="cc-csc"]'),
   };
 }
 
@@ -216,7 +228,13 @@ export function hasCardFields(fields: CardFields): boolean {
 
 export interface CardValues { number: string; name: string; cvv: string; expires: number | null }
 
-export function fillCardFields(f: CardFields, values: CardValues): void {
+export function fillCardFields(fields: CardFields, values: CardValues): void {
+  // The page may hide a field between focus and selection; never fill one it hid.
+  const visible = <T extends Element>(x: T | null): T | null => (x && isVisiblyRendered(x) ? x : null);
+  const f: CardFields = {
+    number: visible(fields.number), name: visible(fields.name), exp: visible(fields.exp),
+    expMonth: visible(fields.expMonth), expYear: visible(fields.expYear), cvv: visible(fields.cvv),
+  };
   setValue(f.number, values.number);
   setValue(f.name, values.name);
   setValue(f.cvv, values.cvv);

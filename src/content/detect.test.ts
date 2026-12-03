@@ -73,6 +73,30 @@ test('findCardFields locates <select>-based expiry-month/year fields (e.g. fill.
   expect(f.expYear).toBeInstanceOf(HTMLSelectElement);
 });
 
+test('findCardFields skips a hidden cc-number and picks the first visible one', () => {
+  document.body.innerHTML = `
+    <input id="hidden-n" autocomplete="cc-number" style="display:none">
+    <input id="n" autocomplete="cc-number">`;
+  expect(findCardFields(document).number?.id).toBe('n');
+});
+
+test('findCardFields ignores a cc-csc field inside a hidden ancestor', () => {
+  document.body.innerHTML = `<input id="n" autocomplete="cc-number"><div hidden><input id="cvv" autocomplete="cc-csc"></div>`;
+  const f = findCardFields(document);
+  expect(f.number?.id).toBe('n');
+  expect(f.cvv).toBeNull();
+});
+
+test('fillCardFields leaves a field hidden after detection untouched and fills the visible ones', () => {
+  document.body.innerHTML = `<input id="n" autocomplete="cc-number"><input id="cvv" autocomplete="cc-csc">`;
+  const f = findCardFields(document);
+  const cvv = document.getElementById('cvv') as HTMLInputElement;
+  cvv.style.visibility = 'hidden';
+  fillCardFields(f, { number: '4111111111111111', name: '', cvv: '123', expires: null });
+  expect((document.getElementById('n') as HTMLInputElement).value).toBe('4111111111111111');
+  expect(cvv.value).toBe('');
+});
+
 test('hasCardFields false when no card autocomplete fields present', () => {
   document.body.innerHTML = `<input type="text" id="x">`;
   expect(hasCardFields(findCardFields(document))).toBe(false);
