@@ -152,3 +152,79 @@ test('replacing TOTP entries stops the previous progress timer', async () => {
   hidePopup();
   expect(vi.getTimerCount()).toBe(0);
 });
+
+describe('isPresentedToUser', () => {
+  type VisibilityHost = HTMLElement & { checkVisibility?: () => boolean };
+  let host: HTMLElement;
+  let row: HTMLElement;
+  let topmost: Element;
+
+  function stubRect(rect: Partial<DOMRect>): void {
+    const full = { left: 10, top: 10, width: 100, height: 20, right: 110, bottom: 30, x: 10, y: 10, toJSON() {}, ...rect } as DOMRect;
+    vi.spyOn(row, 'getBoundingClientRect').mockReturnValue(full);
+  }
+
+  beforeEach(() => {
+    host = document.createElement('div');
+    row = document.createElement('div');
+    host.appendChild(row);
+    document.body.appendChild(host);
+    topmost = host;
+    stubRect({});
+    Object.defineProperty(document, 'elementFromPoint', { configurable: true, value: vi.fn(() => topmost) });
+  });
+
+  afterEach(() => {
+    Reflect.deleteProperty(document, 'elementFromPoint');
+    document.body.style.opacity = '';
+  });
+
+  test('true when attached, opaque and topmost at the row center', async () => {
+    const { isPresentedToUser } = await freshModule();
+    expect(isPresentedToUser(host, row)).toBe(true);
+    expect(document.elementFromPoint).toHaveBeenCalledWith(60, 20);
+  });
+
+  test('false when the host is detached', async () => {
+    const { isPresentedToUser } = await freshModule();
+    host.remove();
+    expect(isPresentedToUser(host, row)).toBe(false);
+  });
+
+  test.each(['0', '0.5'])('false when an ancestor has opacity %s', async opacity => {
+    const { isPresentedToUser } = await freshModule();
+    document.body.style.opacity = opacity;
+    expect(isPresentedToUser(host, row)).toBe(false);
+  });
+
+  test('false when the host is visibility:hidden', async () => {
+    const { isPresentedToUser } = await freshModule();
+    host.style.visibility = 'hidden';
+    expect(isPresentedToUser(host, row)).toBe(false);
+  });
+
+  test('false when a decoy overlay is topmost at the row center', async () => {
+    const { isPresentedToUser } = await freshModule();
+    topmost = document.createElement('div');
+    document.body.appendChild(topmost);
+    expect(isPresentedToUser(host, row)).toBe(false);
+  });
+
+  test('false when the row has no size', async () => {
+    const { isPresentedToUser } = await freshModule();
+    stubRect({ width: 0, height: 0, right: 10, bottom: 10 });
+    expect(isPresentedToUser(host, row)).toBe(false);
+  });
+
+  test('false when the row center is outside the viewport', async () => {
+    const { isPresentedToUser } = await freshModule();
+    stubRect({ top: -50, y: -50, bottom: -30 });
+    expect(isPresentedToUser(host, row)).toBe(false);
+  });
+
+  test('false when checkVisibility reports the host as not visible', async () => {
+    const { isPresentedToUser } = await freshModule();
+    (host as VisibilityHost).checkVisibility = vi.fn(() => false);
+    expect(isPresentedToUser(host, row)).toBe(false);
+  });
+});

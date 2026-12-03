@@ -1,5 +1,6 @@
 import type { EntrySummary } from '../shared/entry';
 import { loadSettings } from '../shared/settings';
+import { isVisiblyRendered } from './detect';
 import { resolvesDark, shadowPalette } from './shadowPalette';
 
 type EntryStub = Pick<EntrySummary, 'id' | 'title' | 'username'>
@@ -11,6 +12,7 @@ let activeIndex = 0;
 let currentEntries: EntryStub[] = [];
 let currentField: HTMLElement | null = null;
 let currentOnSelect: ((e: EntryStub) => void) | null = null;
+let rows: HTMLElement[] = [];
 let keydownBound = false;
 let dark = false;
 let progressTimer: ReturnType<typeof setInterval> | null = null;
@@ -33,6 +35,26 @@ void loadSettings().then(s => {
   dark = resolvesDark(s.theme);
 });
 
+/** A row may be selected only if the user can actually see the picker there:
+ * host attached and rendered, no ancestor transparent, row laid out inside the
+ * viewport, and the host is the topmost element at the row's center. */
+export function isPresentedToUser(pickerHost: HTMLElement, row: HTMLElement): boolean {
+  const doc = pickerHost.ownerDocument;
+  const view = doc.defaultView;
+  if (!view || !pickerHost.isConnected || pickerHost.style.display === 'none') return false;
+  if (!isVisiblyRendered(pickerHost)) return false;
+  for (let el: Element | null = pickerHost; el; el = el.parentElement) {
+    if (Number(view.getComputedStyle(el).opacity) < 1) return false;
+  }
+  if (typeof pickerHost.checkVisibility === 'function' &&
+      !pickerHost.checkVisibility({ opacityProperty: true, visibilityProperty: true, contentVisibilityAuto: true })) return false;
+  const rect = row.getBoundingClientRect();
+  if (rect.width <= 0 || rect.height <= 0) return false;
+  const x = rect.left + rect.width / 2, y = rect.top + rect.height / 2;
+  if (x < 0 || y < 0 || x >= view.innerWidth || y >= view.innerHeight) return false;
+  return typeof doc.elementFromPoint === 'function' && doc.elementFromPoint(x, y) === pickerHost;
+}
+
 function ensureHost(): ShadowRoot {
   if (!host) {
     host = document.createElement('div');
@@ -48,6 +70,7 @@ function render(shadow: ShadowRoot): void {
   const c = shadowPalette(dark);
 
   shadow.replaceChildren();
+  rows = [];
 
   const style = document.createElement('style');
   style.textContent = `
@@ -107,6 +130,7 @@ function render(shadow: ShadowRoot): void {
       select(i);
     });
 
+    rows.push(row);
     panel.appendChild(row);
   });
 
@@ -117,12 +141,15 @@ function render(shadow: ShadowRoot): void {
 function select(i: number): void {
   const entry = currentEntries[i];
   const onSelect = currentOnSelect;
+  const row = rows[i];
+  const presented = !!host && !!row && isPresentedToUser(host, row);
   hidePopup();
-  if (entry && onSelect) onSelect(entry);
+  if (presented && entry && onSelect) onSelect(entry);
 }
 
 function onKeydown(ev: KeyboardEvent): void {
   if (!ev.isTrusted || !host || host.style.display === 'none' || currentEntries.length === 0) return;
+  if (!currentField || document.activeElement !== currentField) return;
   if (ev.key === 'ArrowDown') {
     ev.preventDefault();
     activeIndex = (activeIndex + 1) % currentEntries.length;
@@ -168,6 +195,7 @@ export function showPopup(field: HTMLElement, entries: EntryStub[], onSelect: (e
 export function hidePopup(): void {
   if (host) host.style.display = 'none';
   root?.replaceChildren();
+  rows = [];
   currentEntries = [];
   currentOnSelect = null;
   currentField = null;
