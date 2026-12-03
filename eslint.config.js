@@ -3,6 +3,7 @@ import tseslint from 'typescript-eslint';
 import react from 'eslint-plugin-react';
 import reactHooks from 'eslint-plugin-react-hooks';
 import jsxA11y from 'eslint-plugin-jsx-a11y';
+import { fixupPluginRules } from '@eslint/compat';
 
 export default tseslint.config(
   { ignores: ['**/dist_chrome/**', '**/dist_firefox/**', '**/playwright-report/**', '**/test-results/**', '**/node_modules/**', 'plans/**', 'docs/**', 'public/**', '.claude/worktrees/**'] },
@@ -10,7 +11,9 @@ export default tseslint.config(
   ...tseslint.configs.recommended,
   {
     files: ['**/*.{ts,tsx}'],
-    plugins: { react, 'react-hooks': reactHooks, 'jsx-a11y': jsxA11y },
+    // eslint-plugin-react and eslint-plugin-jsx-a11y still call context APIs removed in
+    // ESLint 10 (e.g. context.getFilename); fixupPluginRules shims them until upstream ships support.
+    plugins: { react: fixupPluginRules(react), 'react-hooks': reactHooks, 'jsx-a11y': fixupPluginRules(jsxA11y) },
     languageOptions: { globals: { chrome: 'readonly' } },
     settings: { react: { version: 'detect' } },
     rules: {

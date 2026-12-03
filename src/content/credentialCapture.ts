@@ -112,7 +112,7 @@ export class SubmitGestureTracker {
 
   record(event: Event, now = Date.now()): void {
     if (!event.isTrusted || !(event.target instanceof Element)) return;
-    let form: HTMLFormElement | null = null;
+    let form: HTMLFormElement | null;
     const control = event.target.closest<HTMLButtonElement | HTMLInputElement>('button, input');
     const isSubmit = control instanceof HTMLButtonElement
       ? control.type === 'submit'

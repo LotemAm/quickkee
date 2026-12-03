@@ -24,7 +24,9 @@ const entries = [
 ];
 
 beforeEach(() => {
-  vi.useFakeTimers();
+  // Leave setImmediate real: jsdom queues a task through it whenever a <style> is
+  // inserted into the shadow root, which would inflate vi.getTimerCount().
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'] });
   document.body.innerHTML = '<input id="f">';
   const attachShadow = Element.prototype.attachShadow;
   vi.spyOn(Element.prototype, 'attachShadow').mockImplementation(function (this: Element, init) {
