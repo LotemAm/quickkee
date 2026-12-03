@@ -6,7 +6,7 @@ import jsxA11y from 'eslint-plugin-jsx-a11y';
 import { fixupPluginRules } from '@eslint/compat';
 
 export default tseslint.config(
-  { ignores: ['**/dist_chrome/**', '**/dist_firefox/**', '**/playwright-report/**', '**/test-results/**', '**/node_modules/**', 'plans/**', 'docs/**', 'public/**', '.claude/worktrees/**'] },
+  { ignores: ['**/dist_chrome/**', '**/dist_chrome_test/**', '**/dist_chrome_e2e_prod/**', '**/dist_firefox/**', '**/playwright-report/**', '**/test-results/**', '**/node_modules/**', 'plans/**', 'docs/**', 'public/**', '.claude/worktrees/**'] },
   eslint.configs.recommended,
   ...tseslint.configs.recommended,
   {
