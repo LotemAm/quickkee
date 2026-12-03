@@ -57,7 +57,8 @@ export class Vault {
   static async createEmpty(password: string, keyFile: ArrayBuffer | null): Promise<ArrayBuffer> {
     registerArgon2();
     registerXmlParser();
-    const credentials = new kdbxweb.Credentials(kdbxweb.ProtectedValue.fromString(password), keyFile);
+    // kdbxweb takes ownership of and scrambles raw 32-byte key-file buffers, so hand it a copy.
+    const credentials = new kdbxweb.Credentials(kdbxweb.ProtectedValue.fromString(password), keyFile ? keyFile.slice(0) : null);
     const db = kdbxweb.Kdbx.create(credentials, 'QuickKee');
     db.setKdf(kdbxweb.Consts.KdfId.Argon2id);
     const params = db.header.kdfParameters;
@@ -86,7 +87,8 @@ export class Vault {
     registerArgon2();
     registerXmlParser();
     const pv = password ? kdbxweb.ProtectedValue.fromString(password) : null;
-    const creds = new kdbxweb.Credentials(pv, keyFile);
+    // kdbxweb takes ownership of and scrambles raw 32-byte key-file buffers, so hand it a copy.
+    const creds = new kdbxweb.Credentials(pv, keyFile ? keyFile.slice(0) : null);
     const db = await kdbxweb.Kdbx.load(bytes, creds);
     // A lock or another successful open owns the lifecycle now.
     if (generation !== this.generation) throw new Error('staleSession');

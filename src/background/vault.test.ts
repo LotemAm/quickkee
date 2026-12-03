@@ -46,6 +46,17 @@ test('createEmpty requires the generated key file as well as its password', asyn
   await expect(new Vault().open(bytes, 'new vault password', null)).rejects.toSatisfy(isInvalidKey);
 }, 30_000);
 
+test('createEmpty and open leave a raw 32-byte key-file buffer unchanged', async () => {
+  const keyFile = crypto.getRandomValues(new Uint8Array(32)).buffer as ArrayBuffer;
+  const original = new Uint8Array(keyFile.slice(0));
+  const bytes = await Vault.createEmpty('new vault password', keyFile);
+  expect(new Uint8Array(keyFile)).toEqual(original);
+  const vault = new Vault();
+  await vault.open(bytes, 'new vault password', keyFile);
+  expect(vault.isOpen()).toBe(true);
+  expect(new Uint8Array(keyFile)).toEqual(original);
+}, 30_000);
+
 test('createEmpty uses Argon2id with 64 MiB memory, 10 iterations and parallelism 2', async () => {
   const bytes = await Vault.createEmpty('new vault password', null);
   const db = await kdbxweb.Kdbx.load(bytes, new kdbxweb.Credentials(kdbxweb.ProtectedValue.fromString('new vault password')));
