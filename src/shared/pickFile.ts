@@ -1,4 +1,4 @@
-import { saveHandle, ensurePermission, saveKeyHandle, loadKeyHandle } from '../background/fileHandle';
+import { saveHandle, ensurePermission, saveKeyHandle, loadKeyHandle, saveStagedHandle } from '../background/fileHandle';
 export async function pickAndStoreDb(): Promise<string> {
   // @ts-expect-error experimental
   const [handle] = await window.showOpenFilePicker({
@@ -9,7 +9,8 @@ export async function pickAndStoreDb(): Promise<string> {
   await saveHandle(handle); return handle.name;
 }
 
-/** Pick a destination for a new database and retain its handle for the worker. */
+/** Pick a destination for a new database. The handle is staged (not the live
+ * selection) until the worker has created and opened the new database. */
 export async function pickAndStoreNewDb(): Promise<string> {
   // @ts-expect-error experimental
   const h = await window.showSaveFilePicker({
@@ -17,7 +18,7 @@ export async function pickAndStoreNewDb(): Promise<string> {
     types: [{ description: 'KeePass', accept: { 'application/octet-stream': ['.kdbx'] } }],
   });
   await ensurePermission(h, 'readwrite');
-  await saveHandle(h); return h.name;
+  await saveStagedHandle('db', h); return h.name;
 }
 // Pick a key file and persist its handle (a reference to the file, not its bytes).
 // The name is shown in the UI; bytes are re-read on demand at unlock time.
@@ -29,7 +30,8 @@ export async function pickKeyFile(): Promise<string> {
   return h.name as string;
 }
 
-/** Pick a destination for a generated key file and retain only its handle. */
+/** Pick a destination for a generated key file. The handle is staged (not the
+ * live key-file selection) until the new database has been created and opened. */
 export async function pickAndStoreNewKeyFile(): Promise<string> {
   // @ts-expect-error experimental
   const h = await window.showSaveFilePicker({
@@ -37,7 +39,7 @@ export async function pickAndStoreNewKeyFile(): Promise<string> {
     types: [{ description: 'KeePass key file', accept: { 'application/octet-stream': ['.key'] } }],
   });
   await ensurePermission(h, 'readwrite');
-  await saveKeyHandle(h); return h.name;
+  await saveStagedHandle('keyfile', h); return h.name;
 }
 
 // Re-read bytes from the stored key-file handle. Returns null if no handle is

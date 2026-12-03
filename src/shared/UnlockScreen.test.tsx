@@ -28,6 +28,7 @@ vi.mock('../background/fileHandle', () => ({
   saveLastCloud: mocks.saveLastCloud,
   clearLastCloud: mocks.clearLastCloud,
   clearKeyHandle: mocks.clearKeyHandle,
+  clearStagedHandles: vi.fn(async () => {}),
 }));
 vi.mock('./pickFile', () => ({
   pickAndStoreDb: vi.fn(),

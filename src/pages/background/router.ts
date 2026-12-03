@@ -1,6 +1,9 @@
 import { Vault, isInvalidKey } from '../../background/vault';
 import { AutoLock } from '../../background/autolock';
-import { loadHandle, ensurePermission, hasPermission, loadKeyHandle, readBytes, writeBytes } from '../../background/fileHandle';
+import {
+  loadHandle, ensurePermission, hasPermission, readBytes, writeBytes,
+  loadStagedHandle, saveHandle, saveKeyHandle, clearKeyHandle, clearStagedHandles, saveLastCloud, clearLastCloud,
+} from '../../background/fileHandle';
 import { loadSettings } from '../../shared/settings';
 import { generatePassword, DEFAULT_PWGEN } from '../../shared/pwgen';
 import { urlMatches } from '../../background/matcher';
@@ -154,6 +157,22 @@ function validCreateName(name: string, extension: '.kdbx' | '.key'): boolean {
     && !/[\\/:*?"<>|]/.test(name) && name === name.trim();
 }
 
+/** Best-effort: make the next unlock target the database that was just created. */
+async function promoteCreatedSelection(
+  req: Extract<Request, { type: 'createDatabase' }>,
+  dbHandle: FileSystemFileHandle | null, keyHandle: FileSystemFileHandle | null,
+  cloudSource: CloudFileSource | null,
+): Promise<void> {
+  try {
+    if (dbHandle) { await saveHandle(dbHandle); await clearLastCloud(); }
+    else if (cloudSource && req.destination.kind === 'cloud') {
+      await saveLastCloud({ provider: cloudSource.provider, fileId: cloudSource.fileId, fileName: req.destination.fileName });
+    }
+    if (keyHandle) await saveKeyHandle(keyHandle); else await clearKeyHandle();
+    await clearStagedHandles();
+  } catch { /* The vault is open; only the remembered selection may be stale. */ }
+}
+
 async function createDatabase(ctx: SwContext, req: Extract<Request, { type: 'createDatabase' }>): Promise<Response> {
   if (ctx.vault.isOpen()) return { ok: false, error: 'databaseAlreadyOpen' };
   if (!req.password) return { ok: false, error: 'passwordRequired' };
@@ -175,6 +194,19 @@ async function createDatabase(ctx: SwContext, req: Extract<Request, { type: 'cre
       return { ok: false, error: 'authRequired' };
     }
     opening.guard();
+    // Resolve every local destination before writing anything; the picks are staged
+    // and become the remembered selection only after the new database is open.
+    const dbHandle = req.destination.kind === 'local' ? await loadStagedHandle('db') : null;
+    opening.guard();
+    if (req.destination.kind === 'local' && (!dbHandle || !await ensurePermission(dbHandle, 'readwrite'))) {
+      return { ok: false, error: 'databaseLocationRequired' };
+    }
+    const keyHandle = req.keyDestination?.kind === 'local' ? await loadStagedHandle('keyfile') : null;
+    opening.guard();
+    if (req.keyDestination?.kind === 'local' && (!keyHandle || !await ensurePermission(keyHandle, 'readwrite'))) {
+      return { ok: false, error: 'keyFileLocationRequired' };
+    }
+    opening.guard();
     keyBytes = req.keyDestination ? crypto.getRandomValues(new Uint8Array(32)) : null;
     const keyFile = keyBytes
       ? keyBytes.buffer.slice(keyBytes.byteOffset, keyBytes.byteOffset + keyBytes.byteLength) as ArrayBuffer
@@ -182,36 +214,29 @@ async function createDatabase(ctx: SwContext, req: Extract<Request, { type: 'cre
     databaseBytes = await Vault.createEmpty(req.password, keyFile);
     opening.guard();
 
-    let localHandle: FileSystemFileHandle | null = null;
+    // Key file first: a key file without a database is harmless, while a database
+    // whose key was never saved can never be opened.
+    if (req.keyDestination && keyBytes) {
+      if (req.keyDestination.kind === 'local') await writeBytes(keyHandle!, keyFile!);
+      else await providerFor(req.keyDestination.provider).createFile(req.keyDestination.fileName, keyFile!);
+      opening.guard();
+    }
+
     let cloudSource: CloudFileSource | null = null;
     if (req.destination.kind === 'local') {
-      localHandle = await loadHandle();
-      opening.guard();
-      if (!localHandle || !await ensurePermission(localHandle, 'readwrite')) return { ok: false, error: 'databaseLocationRequired' };
-      opening.guard();
-      await writeBytes(localHandle, databaseBytes);
+      await writeBytes(dbHandle!, databaseBytes);
     } else {
       const created = await providerFor(req.destination.provider).createFile(req.destination.fileName, databaseBytes);
       cloudSource = { kind: 'cloud', provider: req.destination.provider, fileId: created.fileId, basedOnRev: created.rev };
     }
     opening.guard();
 
-    if (req.keyDestination && keyBytes) {
-      if (req.keyDestination.kind === 'local') {
-        const keyHandle = await loadKeyHandle();
-        opening.guard();
-        if (!keyHandle || !await ensurePermission(keyHandle, 'readwrite')) return { ok: false, error: 'keyFileLocationRequired' };
-        opening.guard();
-        await writeBytes(keyHandle, keyFile!);
-      } else {
-        await providerFor(req.keyDestination.provider).createFile(req.keyDestination.fileName, keyFile!);
-      }
-      opening.guard();
-    }
-
-    if (localHandle) await openLocalVault(ctx, localHandle, req.password, keyFile, opening);
-    else if (cloudSource) await openCloudVault(ctx, cloudSource, req.password, keyFile, opening);
-    else throw new Error('no destination');
+    try {
+      if (dbHandle) await openLocalVault(ctx, dbHandle, req.password, keyFile, opening);
+      else if (cloudSource) await openCloudVault(ctx, cloudSource, req.password, keyFile, opening);
+      else throw new Error('no destination');
+    } catch { return { ok: false, error: 'createdButOpenFailed' }; }
+    await promoteCreatedSelection(req, dbHandle, keyHandle, cloudSource);
     return { ok: true };
   } catch (e) {
     return { ok: false, error: `createFailed: ${e instanceof Error ? e.message : String(e)}` };

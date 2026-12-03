@@ -30,6 +30,20 @@ export async function loadKeyHandle(): Promise<FileSystemFileHandle | null> {
 }
 export async function clearKeyHandle(): Promise<void> { await tx('handles', 'readwrite', s => s.delete(KEYFILE_KEY)); }
 
+// --- Create-flow staging: picked destinations, promoted only after creation succeeds ---
+export type StagedKind = 'db' | 'keyfile';
+const STAGED_KEYS: Record<StagedKind, string> = { db: 'stagedDb', keyfile: 'stagedKeyfile' };
+
+export async function saveStagedHandle(kind: StagedKind, h: FileSystemFileHandle): Promise<void> {
+  await tx('handles', 'readwrite', s => s.put(h, STAGED_KEYS[kind]));
+}
+export async function loadStagedHandle(kind: StagedKind): Promise<FileSystemFileHandle | null> {
+  return (await tx<FileSystemFileHandle | undefined>('handles', 'readonly', s => s.get(STAGED_KEYS[kind]))) ?? null;
+}
+export async function clearStagedHandles(): Promise<void> {
+  await tx('handles', 'readwrite', s => { s.delete(STAGED_KEYS.db); return s.delete(STAGED_KEYS.keyfile); });
+}
+
 // --- Last loaded cloud database (provider + file id/name; auto-selected on next unlock) ---
 const LAST_CLOUD_KEY = 'lastCloud';
 export interface LastCloud { provider: 'dropbox' | 'gdrive'; fileId: string; fileName: string }

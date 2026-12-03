@@ -29,6 +29,14 @@ vi.mock('../../background/fileHandle', () => ({
   hasPermission: vi.fn(),
   readBytes: vi.fn(),
   writeBytes: vi.fn(),
+  loadKeyHandle: vi.fn(),
+  loadStagedHandle: vi.fn(),
+  saveHandle: vi.fn(),
+  saveKeyHandle: vi.fn(),
+  clearKeyHandle: vi.fn(),
+  clearStagedHandles: vi.fn(),
+  saveLastCloud: vi.fn(),
+  clearLastCloud: vi.fn(),
 }));
 vi.mock('../../shared/settings', () => ({
   loadSettings: vi.fn(),
@@ -53,7 +61,10 @@ vi.mock('../../background/quickUnlockCrypto', () => ({
   QuickUnlockCryptoError: class QuickUnlockCryptoError extends Error {},
 }));
 
-import { loadHandle, ensurePermission, hasPermission, readBytes, writeBytes } from '../../background/fileHandle';
+import {
+  loadHandle, ensurePermission, hasPermission, readBytes, writeBytes,
+  loadStagedHandle, saveHandle, saveKeyHandle, clearKeyHandle, clearStagedHandles, saveLastCloud, clearLastCloud,
+} from '../../background/fileHandle';
 import { loadSettings } from '../../shared/settings';
 import { getCache, putCache, cacheKey, type CacheRecord } from '../../background/cache';
 import { openCloud, saveCloud, type SyncDeps } from '../../background/sync';
@@ -217,29 +228,157 @@ describe('unlock', () => {
 });
 
 describe('createDatabase', () => {
+  const NEW_PW = 'new vault password';
+
+  beforeEach(() => {
+    vi.mocked(loadStagedHandle).mockReset().mockResolvedValue(null);
+    vi.mocked(writeBytes).mockReset().mockResolvedValue(undefined);
+    vi.mocked(readBytes).mockReset();
+    vi.mocked(ensurePermission).mockReset().mockResolvedValue(true);
+    for (const fn of [saveHandle, saveKeyHandle, clearKeyHandle, clearStagedHandles, saveLastCloud, clearLastCloud]) {
+      vi.mocked(fn).mockReset().mockResolvedValue(undefined as never);
+    }
+  });
+
+  /** Stage the given handles and make writes to `db` readable back by the open step. */
+  function stage(db: FileSystemFileHandle | null, key: FileSystemFileHandle | null = null) {
+    const writes: FileSystemFileHandle[] = [];
+    let saved: ArrayBuffer | null = null;
+    vi.mocked(loadStagedHandle).mockImplementation(async kind => kind === 'db' ? db : key);
+    vi.mocked(writeBytes).mockImplementation(async (h, bytes) => {
+      writes.push(h);
+      if (h === db) saved = bytes.slice(0);
+    });
+    vi.mocked(readBytes).mockImplementation(async () => saved!);
+    return { writes, saved: () => saved };
+  }
+
   test('creates, persists, and opens a new local database', async () => {
     const { ctx, handle_ } = makeCtx();
     const handle = fakeHandle('new.kdbx');
-    let saved: ArrayBuffer | null = null;
-    vi.mocked(loadHandle).mockResolvedValue(handle);
-    vi.mocked(ensurePermission).mockResolvedValue(true);
-    vi.mocked(writeBytes).mockImplementation(async (_handle, bytes) => { saved = bytes.slice(0); });
-    vi.mocked(readBytes).mockImplementation(async () => saved!);
+    const staged = stage(handle);
 
-    expect(await handle_({ type: 'createDatabase', destination: { kind: 'local' }, password: 'new vault password' }))
+    expect(await handle_({ type: 'createDatabase', destination: { kind: 'local' }, password: NEW_PW }))
       .toEqual({ ok: true });
-    expect(saved).not.toBeNull();
+    expect(staged.saved()).not.toBeNull();
     expect(ctx.vault.isOpen()).toBe(true);
     expect(ctx.getHandle()).toBe(handle);
     expect(ctx.getCurrentSource()).toEqual({ kind: 'local', handleId: 'db' });
     expect(ctx.vault.getTree().entries).toEqual([]);
+    expect(saveHandle).toHaveBeenCalledWith(handle);
+    expect(clearLastCloud).toHaveBeenCalled();
+    expect(clearKeyHandle).toHaveBeenCalled();
+    expect(saveKeyHandle).not.toHaveBeenCalled();
+    expect(clearStagedHandles).toHaveBeenCalled();
+    ctx.autolock.disarm();
+  }, 30_000);
+
+  test('writes only to the staged handle and never reads the live selection', async () => {
+    const { ctx, handle_ } = makeCtx();
+    const staged = fakeHandle('new.kdbx');
+    vi.mocked(loadHandle).mockResolvedValue(fakeHandle('existing.kdbx'));
+    const { writes } = stage(staged);
+
+    expect(await handle_({ type: 'createDatabase', destination: { kind: 'local' }, password: NEW_PW }))
+      .toEqual({ ok: true });
+    expect(writes).toEqual([staged]);
+    expect(vi.mocked(writeBytes).mock.calls[0][0]).toBe(staged);
+    expect(loadHandle).not.toHaveBeenCalled();
+    ctx.autolock.disarm();
+  }, 30_000);
+
+  test('missing staged database location writes nothing', async () => {
+    const { ctx, handle_ } = makeCtx();
+    stage(null);
+
+    expect(await handle_({ type: 'createDatabase', destination: { kind: 'local' }, password: NEW_PW }))
+      .toEqual({ ok: false, error: 'databaseLocationRequired' });
+    expect(writeBytes).not.toHaveBeenCalled();
+    expect(saveHandle).not.toHaveBeenCalled();
+    expect(ctx.vault.isOpen()).toBe(false);
+    ctx.autolock.disarm();
+  }, 30_000);
+
+  test('writes the key file before the database and promotes both', async () => {
+    const { ctx, handle_ } = makeCtx();
+    const db = fakeHandle('new.kdbx');
+    const key = fakeHandle('new.key');
+    const { writes } = stage(db, key);
+
+    expect(await handle_({ type: 'createDatabase', destination: { kind: 'local' }, keyDestination: { kind: 'local' }, password: NEW_PW }))
+      .toEqual({ ok: true });
+    expect(writes).toEqual([key, db]);
+    expect(saveHandle).toHaveBeenCalledWith(db);
+    expect(saveKeyHandle).toHaveBeenCalledWith(key);
+    expect(clearKeyHandle).not.toHaveBeenCalled();
+    expect(clearStagedHandles).toHaveBeenCalled();
+    expect(ctx.vault.isOpen()).toBe(true);
+    ctx.autolock.disarm();
+  }, 30_000);
+
+  test('missing staged key-file location writes nothing', async () => {
+    const { ctx, handle_ } = makeCtx();
+    stage(fakeHandle('new.kdbx'), null);
+
+    expect(await handle_({ type: 'createDatabase', destination: { kind: 'local' }, keyDestination: { kind: 'local' }, password: NEW_PW }))
+      .toEqual({ ok: false, error: 'keyFileLocationRequired' });
+    expect(writeBytes).not.toHaveBeenCalled();
+    expect(saveHandle).not.toHaveBeenCalled();
+    ctx.autolock.disarm();
+  }, 30_000);
+
+  test('a failed key-file write leaves the database unwritten', async () => {
+    const { ctx, handle_ } = makeCtx();
+    const db = fakeHandle('new.kdbx');
+    const key = fakeHandle('new.key');
+    const { writes } = stage(db, key);
+    vi.mocked(writeBytes).mockImplementation(async h => {
+      writes.push(h);
+      if (h === key) throw new Error('disk full');
+    });
+
+    const result = await handle_({ type: 'createDatabase', destination: { kind: 'local' }, keyDestination: { kind: 'local' }, password: NEW_PW });
+    expect(result.ok).toBe(false);
+    expect((result as { error: string }).error).toMatch(/^createFailed/);
+    expect(writes).toEqual([key]);
+    expect(saveHandle).not.toHaveBeenCalled();
+    expect(saveKeyHandle).not.toHaveBeenCalled();
+    expect(ctx.vault.isOpen()).toBe(false);
+    ctx.autolock.disarm();
+  }, 30_000);
+
+  test('an open failure after both writes reports createdButOpenFailed and promotes nothing', async () => {
+    const { ctx, handle_ } = makeCtx();
+    const db = fakeHandle('new.kdbx');
+    const key = fakeHandle('new.key');
+    const { writes } = stage(db, key);
+    vi.mocked(readBytes).mockRejectedValue(new Error('read failed'));
+
+    expect(await handle_({ type: 'createDatabase', destination: { kind: 'local' }, keyDestination: { kind: 'local' }, password: NEW_PW }))
+      .toEqual({ ok: false, error: 'createdButOpenFailed' });
+    expect(writes).toEqual([key, db]);
+    expect(saveHandle).not.toHaveBeenCalled();
+    expect(saveKeyHandle).not.toHaveBeenCalled();
+    expect(clearKeyHandle).not.toHaveBeenCalled();
+    expect(ctx.vault.isOpen()).toBe(false);
+    ctx.autolock.disarm();
+  }, 30_000);
+
+  test('a failed promotion does not fail an open database', async () => {
+    const { ctx, handle_ } = makeCtx();
+    stage(fakeHandle('new.kdbx'));
+    vi.mocked(saveHandle).mockRejectedValue(new Error('idb unavailable'));
+
+    expect(await handle_({ type: 'createDatabase', destination: { kind: 'local' }, password: NEW_PW }))
+      .toEqual({ ok: true });
+    expect(ctx.vault.isOpen()).toBe(true);
     ctx.autolock.disarm();
   }, 30_000);
 
   test('rejects creation while another database is open', async () => {
     const { ctx, handle_ } = makeCtx();
     await unlockHappyPath(handle_);
-    expect(await handle_({ type: 'createDatabase', destination: { kind: 'local' }, password: 'new vault password' }))
+    expect(await handle_({ type: 'createDatabase', destination: { kind: 'local' }, password: NEW_PW }))
       .toEqual({ ok: false, error: 'databaseAlreadyOpen' });
     ctx.autolock.disarm();
   });

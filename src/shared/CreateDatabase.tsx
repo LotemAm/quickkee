@@ -1,7 +1,8 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Box, Cloud, Database, HardDrive, KeyRound, Loader2, X } from 'lucide-react';
 import { sendToSW, type StorageDestination } from './messages';
 import { pickAndStoreNewDb, pickAndStoreNewKeyFile } from './pickFile';
+import { clearStagedHandles } from '../background/fileHandle';
 
 type Location = 'local' | 'dropbox' | 'gdrive';
 
@@ -49,6 +50,8 @@ export function CreateDatabase({ onCreated, onCancel }: { onCreated: () => void;
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
 
+  useEffect(() => () => { void clearStagedHandles().catch(() => {}); }, []);
+
   async function chooseLocalDatabase() {
     try { setLocalDatabaseName(await pickAndStoreNewDb()); setError(''); }
     catch (e) { if ((e as DOMException).name !== 'AbortError') setError('Could not select a database location.'); }
@@ -89,6 +92,7 @@ export function CreateDatabase({ onCreated, onCancel }: { onCreated: () => void;
           invalidDatabaseName: 'Use a database name ending in .kdbx.',
           invalidKeyFileName: 'Use a key-file name ending in .key.',
           authRequired: 'Reconnect the selected cloud account and try again.',
+          createdButOpenFailed: 'The database was created, but QuickKee could not open it. Choose it with “Open .kdbx file…” on the unlock screen.',
         }[result.error] ?? 'Could not create the database. Check the selected locations and try again.');
         return;
       }

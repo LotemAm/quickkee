@@ -11,6 +11,7 @@ vi.mock('../../background/fileHandle', () => ({
   loadLastCloud: async () => null,
   ensurePermission: async () => true,
   clearLastCloud: vi.fn(),
+  clearStagedHandles: vi.fn(async () => {}),
 }));
 vi.mock('../../shared/pickFile', () => ({
   pickAndStoreNewDb: mocks.pickNewDb,
