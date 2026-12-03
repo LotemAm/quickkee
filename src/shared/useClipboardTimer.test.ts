@@ -1,6 +1,6 @@
 import { renderHook, act } from '@testing-library/react';
 import '@testing-library/jest-dom';
-import { useClipboardTimer } from './useClipboardTimer';
+import { clipboardProgress, useClipboardTimer } from './useClipboardTimer';
 import { sendToSW } from './messages';
 
 vi.mock('./clipboard', () => ({ copyWithClear: vi.fn() }));
@@ -23,25 +23,50 @@ test('starts with null state', () => {
   expect(result.current.state).toBeNull();
 });
 
-test('sets state to full progress immediately on copy', () => {
+test('sets state with the start time and duration immediately on copy', () => {
   const { result } = renderHook(() => useClipboardTimer(30));
   act(() => { result.current.copy('secret', 'Password'); });
-  expect(result.current.state).toEqual({ label: 'Password', progress: 1 });
+  expect(result.current.state).toMatchObject({ label: 'Password', startedAt: Date.now(), durationMs: 30_000 });
+  expect(clipboardProgress(result.current.state!, Date.now())).toBe(1);
 });
 
-test('progress decreases over time', () => {
+test('state stays fixed while counting down', () => {
   const { result } = renderHook(() => useClipboardTimer(10));
   act(() => { result.current.copy('secret', 'Password'); });
+  const started = result.current.state;
   act(() => { vi.advanceTimersByTime(5000); });
-  expect(result.current.state?.progress).toBeCloseTo(0.5, 1);
-  expect(result.current.state?.label).toBe('Password');
+  expect(result.current.state).toBe(started);
+  expect(clipboardProgress(result.current.state!, Date.now())).toBeCloseTo(0.5, 5);
 });
 
 test('state becomes null after full duration', () => {
   const { result } = renderHook(() => useClipboardTimer(10));
   act(() => { result.current.copy('secret', 'Password'); });
-  act(() => { vi.advanceTimersByTime(10_100); });
+  act(() => { vi.advanceTimersByTime(9_999); });
+  expect(result.current.state).not.toBeNull();
+  act(() => { vi.advanceTimersByTime(1); });
   expect(result.current.state).toBeNull();
+});
+
+test('countdown does not re-render the owner while running', () => {
+  let renders = 0;
+  const { result } = renderHook(() => { renders++; return useClipboardTimer(30); });
+  act(() => { result.current.copy('secret', 'Password'); });
+  const afterCopy = renders;
+  act(() => { vi.advanceTimersByTime(10_000); });
+  expect(renders).toBe(afterCopy);
+  act(() => { vi.advanceTimersByTime(20_100); });
+  expect(result.current.state).toBeNull();
+  expect(renders).toBe(afterCopy + 1);
+});
+
+test('clipboardProgress is clamped to [0, 1]', () => {
+  const state = { id: 1, label: 'Password', startedAt: 1_000, durationMs: 10_000 };
+  expect(clipboardProgress(state, 1_000)).toBe(1);
+  expect(clipboardProgress(state, 500)).toBe(1);
+  expect(clipboardProgress(state, 6_000)).toBe(0.5);
+  expect(clipboardProgress(state, 11_000)).toBe(0);
+  expect(clipboardProgress(state, 50_000)).toBe(0);
 });
 
 test('does not show bar when clearSecs is 0', () => {
@@ -50,12 +75,21 @@ test('does not show bar when clearSecs is 0', () => {
   expect(result.current.state).toBeNull();
 });
 
-test('re-copy resets label and progress to 1', () => {
+test('re-copy restarts with a new id, label and full duration', () => {
   const { result } = renderHook(() => useClipboardTimer(30));
   act(() => { result.current.copy('pass', 'Password'); });
+  const first = result.current.state!;
   act(() => { vi.advanceTimersByTime(15_000); });
   act(() => { result.current.copy('user', 'Username'); });
-  expect(result.current.state).toEqual({ label: 'Username', progress: 1 });
+  const second = result.current.state!;
+  expect(second).toMatchObject({ label: 'Username', startedAt: Date.now(), durationMs: 30_000 });
+  expect(second.id).not.toBe(first.id);
+  expect(clipboardProgress(second, Date.now())).toBe(1);
+  // The first copy's expiry no longer applies.
+  act(() => { vi.advanceTimersByTime(15_000); });
+  expect(result.current.state).toBe(second);
+  act(() => { vi.advanceTimersByTime(15_000); });
+  expect(result.current.state).toBeNull();
 });
 
 test('cancel sets state to null', () => {

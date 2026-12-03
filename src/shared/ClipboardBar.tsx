@@ -1,7 +1,15 @@
+import { useEffect, useState } from 'react';
 import { X } from 'lucide-react';
-import type { ClipboardTimerState } from './useClipboardTimer';
+import { clipboardProgress, type ClipboardTimerState } from './useClipboardTimer';
 
 export function ClipboardBar({ state, onCancel }: { state: ClipboardTimerState; onCancel: () => void }) {
+  // Progress ticks stay local so the countdown re-renders only this bar, not its owner.
+  const [progress, setProgress] = useState(() => clipboardProgress(state, Date.now()));
+  useEffect(() => {
+    setProgress(clipboardProgress(state, Date.now()));
+    const iv = setInterval(() => setProgress(clipboardProgress(state, Date.now())), 100);
+    return () => clearInterval(iv);
+  }, [state]);
   return (
     <div style={{
       position: 'relative',
@@ -17,7 +25,7 @@ export function ClipboardBar({ state, onCancel }: { state: ClipboardTimerState; 
           position: 'absolute',
           inset: 0,
           background: 'var(--primary)',
-          width: `${state.progress * 100}%`,
+          width: `${progress * 100}%`,
           opacity: 0.25,
           transition: 'width 0.1s linear',
         }}

@@ -142,7 +142,13 @@ function UnlockedPopup({ dirty, refresh, unlockNotice, sessionKey }: {
 
   useEffect(() => {
     const isAlive = captureLifetime();
-    const tick = () => sendToSW({ type: 'getSyncStatus' }).then(r => isAlive() && r.ok && setSync(r));
+    // Keep the previous object when nothing changed so an idle poll does not re-render the popup.
+    const tick = () => sendToSW({ type: 'getSyncStatus' }).then(r => {
+      if (!isAlive() || !r.ok) return;
+      const next = { source: r.source, pendingUpload: r.pendingUpload, online: r.online };
+      setSync(prev => prev && prev.source === next.source && prev.pendingUpload === next.pendingUpload
+        && prev.online === next.online ? prev : next);
+    }).catch(() => { /* Worker restarting; the next tick retries. */ });
     void tick();
     const iv = setInterval(tick, 4000);
     return () => clearInterval(iv);

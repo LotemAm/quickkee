@@ -1,5 +1,6 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import '@testing-library/jest-dom/vitest';
+import { Profiler } from 'react';
 import type { Request } from '../../shared/messages';
 import type { EntrySummary, EntryView, TreeNode } from '../../shared/entry';
 
@@ -65,7 +66,7 @@ beforeEach(() => {
     connect: () => ({ onMessage, onDisconnect: event(), postMessage: vi.fn(), disconnect: vi.fn() }) },
   tabs: { query: async () => [{ id: 1, url: normal.url }], onActivated, onUpdated: event() } });
 });
-afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
+afterEach(() => { cleanup(); vi.unstubAllGlobals(); vi.useRealTimers(); });
 
 test('200 summaries, successive title/username/URL queries, clear and no match never request details', async () => {
   const { container } = await load();
@@ -284,4 +285,38 @@ test('a superseded mutation metadata read cannot overwrite saved summaries or co
   expect(mocks.copy).not.toHaveBeenCalled();
   expect(reads()).toHaveLength(1);
   expect(mocks.send.mock.calls.filter(([r]) => r.type === 'getEntriesForUrl')).toHaveLength(1);
+});
+
+test('identical sync-status polls do not re-render the popup', async () => {
+  vi.useFakeTimers();
+  let syncStatus = { ok: true, source: 'cloud', pendingUpload: false, online: true, lastSyncedAt: 1 };
+  mocks.send.mockImplementation(async (request: Request) => request.type === 'getSyncStatus'
+    // A fresh object per poll, like a real worker reply; lastSyncedAt is not shown.
+    ? { ...syncStatus, lastSyncedAt: syncStatus.lastSyncedAt++ } : respond(request));
+  const onRender = vi.fn();
+  render(<Profiler id="popup" onRender={onRender}><Popup /></Profiler>);
+  act(() => onMessage.fire({ type: 'snapshot', snapshot: {
+    workerIdentity: 'worker', generation: 1, sequence: 1, locked: false, dirty: false,
+  } }));
+  // Fake timers stall findBy polling; initial loading is promise-driven, so flush microtasks.
+  for (let i = 0; i < 10; i++) await act(async () => {});
+  expect(screen.getByText('URL login')).toBeVisible();
+  expect(screen.getByTitle('Synced')).toBeInTheDocument();
+  const polls = () => mocks.send.mock.calls.filter(([request]) => request.type === 'getSyncStatus').length;
+  // React may render a component once for the first same-state update before it can bail out
+  // eagerly, so let the first identical poll settle too, then measure further identical polls.
+  await act(async () => { vi.advanceTimersByTime(4_000); });
+  await act(async () => {});
+  const settledRenders = onRender.mock.calls.length;
+  const settledPolls = polls();
+  await act(async () => { vi.advanceTimersByTime(8_000); });
+  await act(async () => {});
+  expect(polls()).toBe(settledPolls + 2);
+  expect(onRender.mock.calls.length).toBe(settledRenders);
+  // A real change still renders.
+  syncStatus = { ...syncStatus, pendingUpload: true };
+  await act(async () => { vi.advanceTimersByTime(4_000); });
+  await act(async () => {});
+  expect(onRender.mock.calls.length).toBeGreaterThan(settledRenders);
+  expect(screen.getByTitle('Pending upload')).toBeInTheDocument();
 });
