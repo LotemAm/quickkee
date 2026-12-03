@@ -173,6 +173,18 @@ function onKeydown(ev: KeyboardEvent): void {
   }
 }
 
+// A field near the bottom of a small viewport (e.g. a payment iframe) would push the picker
+// out of view, where isPresentedToUser rightly refuses selections. Open it above the field
+// instead when it does not fit below and there is more room above.
+function placeAboveIfClipped(fieldRect: DOMRect): void {
+  if (!host) return;
+  const height = host.offsetHeight;
+  const roomBelow = window.innerHeight - fieldRect.bottom - 2;
+  const roomAbove = fieldRect.top - 2;
+  if (height <= roomBelow || roomAbove <= roomBelow) return;
+  host.style.top = `${fieldRect.top + window.scrollY - 2 - height}px`;
+}
+
 export function showPopup(field: HTMLElement, entries: EntryStub[], onSelect: (e: EntryStub) => void): void {
   const shadow = ensureHost();
   const rect = field.getBoundingClientRect();
@@ -187,6 +199,7 @@ export function showPopup(field: HTMLElement, entries: EntryStub[], onSelect: (e
   currentOnSelect = onSelect;
   activeIndex = 0;
   render(shadow);
+  placeAboveIfClipped(rect);
   if (!themeLoaded) {
     themeLoaded = true;
     // The first picker may paint in the light palette for one frame, then re-render.

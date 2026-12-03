@@ -153,6 +153,37 @@ test('replacing TOTP entries stops the previous progress timer', async () => {
   expect(vi.getTimerCount()).toBe(0);
 });
 
+describe('picker placement', () => {
+  const originalInnerHeight = window.innerHeight;
+
+  function layout(fieldTop: number, viewportHeight: number, pickerHeight: number): void {
+    const rect = { left: 10, top: fieldTop, width: 100, height: 20, right: 110, bottom: fieldTop + 20, x: 10, y: fieldTop, toJSON() {} } as DOMRect;
+    vi.spyOn(field(), 'getBoundingClientRect').mockReturnValue(rect);
+    vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(pickerHeight);
+    Object.defineProperty(window, 'innerHeight', { configurable: true, value: viewportHeight });
+  }
+
+  afterEach(() => {
+    Object.defineProperty(window, 'innerHeight', { configurable: true, value: originalInnerHeight });
+  });
+
+  // Root cause of the iframe regression: a field near the bottom of a small frame put the
+  // whole picker below the viewport, so isPresentedToUser (correctly) refused every selection.
+  test('opens above a field near the bottom of a small viewport so its rows stay visible', async () => {
+    const { showPopup } = await freshModule();
+    layout(120, 150, 74);
+    showPopup(field(), entries, vi.fn());
+    expect(getHost().style.top).toBe('44px');
+  });
+
+  test('stays below the field when the picker fits there', async () => {
+    const { showPopup } = await freshModule();
+    layout(20, 768, 74);
+    showPopup(field(), entries, vi.fn());
+    expect(getHost().style.top).toBe('42px');
+  });
+});
+
 describe('isPresentedToUser', () => {
   type VisibilityHost = HTMLElement & { checkVisibility?: () => boolean };
   let host: HTMLElement;
