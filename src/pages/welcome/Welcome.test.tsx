@@ -49,7 +49,9 @@ test('creates a database through the shared form and offers entry into QuickKee'
   fireEvent.change(screen.getByLabelText('Master password'), { target: { value: 'correct horse' } });
   fireEvent.change(screen.getByLabelText('Confirm master password'), { target: { value: 'correct horse' } });
   fireEvent.click(screen.getByRole('button', { name: 'Create database' }));
-  expect(await screen.findByRole('heading', { name: 'Your database is ready' })).toHaveFocus();
+  // Focus moves in a passive effect after the heading commits, so wait for it.
+  const readyHeading = await screen.findByRole('heading', { name: 'Your database is ready' });
+  await waitFor(() => expect(readyHeading).toHaveFocus());
   expect(mocks.send).toHaveBeenCalledWith({ type: 'createDatabase', destination: { kind: 'local' }, password: 'correct horse' });
   expect(screen.getByRole('link', { name: 'Open database' })).toHaveAttribute('href', 'chrome-extension://quickkee/src/pages/panel/index.html');
   expect(document.body).not.toHaveTextContent('correct horse');

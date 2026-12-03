@@ -65,8 +65,8 @@ export async function scanVisibleTabForTotp(dependencies: ScanDependencies = def
     throw new Error(UNSUPPORTED_PAGE_MESSAGE);
   }
 
-  let screenshot: string | null = null;
-  let payload: string | null = null;
+  let screenshot: string | null;
+  let payload: string | null;
   try {
     try {
       screenshot = await dependencies.captureVisibleTab(tab.windowId, { format: 'png' });
@@ -80,7 +80,10 @@ export async function scanVisibleTabForTotp(dependencies: ScanDependencies = def
     }
     return { tabId: tab.id, pageUrl: tab.url!, config: classifyTotpPayload(payload) };
   } finally {
+    // Deliberately drop references to the captured page image and decoded secret.
+    /* eslint-disable no-useless-assignment */
     payload = null;
     screenshot = null;
+    /* eslint-enable no-useless-assignment */
   }
 }

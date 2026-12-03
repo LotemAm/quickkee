@@ -116,7 +116,7 @@ export function PasswordHealthCenter({ onOpenEntry }: {
   useEffect(() => { void check(); }, [check]);
 
   async function openEntry(entryId: string) {
-    let opened = false;
+    let opened: boolean;
     try { opened = await onOpenEntry(entryId); } catch { opened = false; }
     if (opened) return;
     await check();
