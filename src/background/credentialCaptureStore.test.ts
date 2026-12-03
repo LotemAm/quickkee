@@ -141,3 +141,19 @@ test('a queued lifecycle clear wins over an in-flight stage', async () => {
   await Promise.all([staged, cleared]);
   expect(await store.pendingForPage(7, 'https://login.example.test/home')).toBeNull();
 });
+
+test('reports whether a tab has an unexpired staged capture', async () => {
+  let now = 1_000;
+  const store = new CredentialCaptureStore({ storage: fakeStorage().storage, now: () => now, ttlMs: 500 });
+  await store.stage(input(7));
+  expect(await store.hasPendingForTab(7)).toBe(true);
+  expect(await store.hasPendingForTab(8)).toBe(false);
+  now = 1_501;
+  expect(await store.hasPendingForTab(7)).toBe(false);
+
+  now = 2_000;
+  await store.stage(input(7));
+  expect(await store.hasPendingForTab(7)).toBe(true);
+  await store.clearTab(7);
+  expect(await store.hasPendingForTab(7)).toBe(false);
+});

@@ -192,6 +192,11 @@ export class CredentialCaptureStore {
     });
   }
 
+  /** True when this tab has an unexpired staged capture. Never returns record contents. */
+  async hasPendingForTab(tabId: number): Promise<boolean> {
+    return this.exclusive(async () => Object.values(await this.load()).some(r => r.tabId === tabId));
+  }
+
   async authorizeAction(captureId: string, authority: CaptureAuthority): Promise<CredentialCaptureRecord | null> {
     return this.exclusive(() => this.authorized(captureId, authority));
   }

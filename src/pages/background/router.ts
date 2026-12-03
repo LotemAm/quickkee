@@ -48,6 +48,8 @@ export interface SwContext {
   cloudConnected?(provider: 'dropbox' | 'gdrive'): Promise<boolean>;
   persistPendingClipboardHash(hash: string | null): Promise<void>;
   publishStatus?(): void;
+  /** Tell the tab's top frame that a staged credential capture is waiting for its prompt. */
+  notifyCredentialPrompt?(tabId: number): void;
 }
 
 export function depsFor(ctx: SwContext, src: CloudFileSource): SyncDeps {
@@ -802,6 +804,7 @@ export function makeRouter(ctx: SwContext) {
           tabId: authority.tabId, sourceUrl: authority.url,
           username: req.username, password: req.password, kind: req.kind,
         });
+        ctx.notifyCredentialPrompt?.(authority.tabId);
         return { ok: true, staged: true };
       }
       case 'getPendingCredentialPrompt': {

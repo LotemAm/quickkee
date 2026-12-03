@@ -11,7 +11,7 @@ vi.mock('../../background/vault', () => ({ Vault: class {
   lock() { this.lifecycleGeneration++; this.open = false; this.dirty = false; }
 } }));
 vi.mock('../../background/autolock', () => ({ AutoLock: class { disarm = vi.fn(); } }));
-vi.mock('../../background/credentialCaptureStore', () => ({ CredentialCaptureStore: class { clearAll = vi.fn(); clearTab = vi.fn(); } }));
+vi.mock('../../background/credentialCaptureStore', () => ({ CredentialCaptureStore: class { clearAll = vi.fn(); clearTab = vi.fn(); hasPendingForTab = vi.fn(); } }));
 vi.mock('../../background/icon', () => ({ updateIconForTab: vi.fn() }));
 vi.mock('../../background/sync', () => ({ retryPending: state.retry }));
 vi.mock('../../shared/createDraft', () => ({ clearAllDrafts: state.clearDrafts }));
@@ -19,23 +19,26 @@ vi.mock('../../background/sources/googleOAuth', () => ({ GOOGLE_HOSTED_CALLBACK_
 
 function event() {
   const listeners = new Set<(...args: unknown[]) => void>();
-  return { addListener: (fn: (...args: unknown[]) => void) => listeners.add(fn),
+  const filters: unknown[] = [];
+  return { addListener: (fn: (...args: unknown[]) => void, filter?: unknown) => { listeners.add(fn); filters.push(filter); },
     removeListener: (fn: (...args: unknown[]) => void) => listeners.delete(fn),
-    fire: (...args: unknown[]) => [...listeners].forEach(fn => fn(...args)) };
+    fire: (...args: unknown[]) => [...listeners].forEach(fn => fn(...args)),
+    get size() { return listeners.size; }, filters };
 }
 async function setup() {
   vi.resetModules();
   const runtime = { id: 'own', getURL: (path: string) => `chrome-extension://own/${path}`,
     onConnect: event(), onMessage: event(), onMessageExternal: event(), onSuspend: event(), onStartup: event(), onInstalled: event(), getPlatformInfo: vi.fn() };
-  const alarms = { create: vi.fn(), onAlarm: event() };
+  const alarms = { create: vi.fn(), clear: vi.fn(), onAlarm: event() };
+  const webNavigation = { onBeforeNavigate: event(), onErrorOccurred: event() };
   vi.stubGlobal('chrome', { runtime, alarms,
-    tabs: { onUpdated: event(), onRemoved: event(), query: vi.fn(async () => []) },
-    webNavigation: { onBeforeNavigate: event(), onErrorOccurred: event() } });
+    tabs: { onUpdated: event(), onRemoved: event(), query: vi.fn(async () => []), sendMessage: vi.fn(async () => undefined) },
+    webNavigation, action: { setBadgeText: vi.fn(), setBadgeBackgroundColor: vi.fn(), setTitle: vi.fn() } });
   await import('./index');
   const port = { name: VAULT_STATUS_PORT, sender: { id: 'own', url: runtime.getURL('src/pages/popup/index.html') },
     postMessage: vi.fn(), disconnect: vi.fn(), onDisconnect: event(), onMessage: event() };
   runtime.onConnect.fire(port);
-  return { runtime, alarms, port, ctx: state.ctx! };
+  return { runtime, alarms, webNavigation, port, ctx: state.ctx! };
 }
 afterEach(() => { vi.unstubAllGlobals(); vi.clearAllMocks(); });
 
@@ -89,4 +92,115 @@ test.each(['lock', 'source change'] as const)('a held automatic retry does not r
     await Promise.resolve(); await Promise.resolve();
     expect(port.postMessage).toHaveBeenCalledTimes(published);
   } finally { gate.resolve(); }
+});
+
+test('worker startup clears a leftover keepalive alarm and does not create one', async () => {
+  const { alarms } = await setup();
+  expect(alarms.clear).toHaveBeenCalledWith('keepalive');
+  expect(alarms.create).not.toHaveBeenCalledWith('keepalive', expect.anything());
+});
+
+test('publishing an open vault arms the keepalive alarm once', async () => {
+  const { ctx, alarms } = await setup();
+  ctx.publishStatus!();
+  expect(alarms.create).toHaveBeenCalledOnce();
+  expect(alarms.create).toHaveBeenCalledWith('keepalive', { periodInMinutes: 0.5 });
+  ctx.publishStatus!();
+  expect(alarms.create).toHaveBeenCalledOnce();
+});
+
+test('locking clears the keepalive alarm', async () => {
+  const { ctx, alarms } = await setup();
+  ctx.publishStatus!();
+  alarms.clear.mockClear();
+  ctx.doLock();
+  expect(alarms.clear).toHaveBeenCalledWith('keepalive');
+});
+
+test('frame navigations do not wake the worker until a tab carries a certificate warning', async () => {
+  const { webNavigation } = await setup();
+  expect(webNavigation.onBeforeNavigate.size).toBe(0);
+  expect(webNavigation.onErrorOccurred.filters).toEqual([{ url: [{ schemes: ['https'] }] }]);
+});
+
+test('a certificate warning listens for the next top-frame navigation of its tab only', async () => {
+  const { webNavigation } = await setup();
+  webNavigation.onErrorOccurred.fire({ tabId: 4, frameId: 0, error: 'net::ERR_CERT_AUTHORITY_INVALID' });
+  expect(chrome.action.setBadgeText).toHaveBeenCalledWith({ tabId: 4, text: '!' });
+  expect(webNavigation.onBeforeNavigate.size).toBe(1);
+  webNavigation.onBeforeNavigate.fire({ tabId: 4, frameId: 1 });
+  expect(webNavigation.onBeforeNavigate.size).toBe(1);
+  webNavigation.onBeforeNavigate.fire({ tabId: 4, frameId: 0 });
+  expect(webNavigation.onBeforeNavigate.size).toBe(0);
+});
+
+test('closing a warned tab clears the warning and drops the navigation listener', async () => {
+  const { webNavigation } = await setup();
+  webNavigation.onErrorOccurred.fire({ tabId: 4, frameId: 0, error: 'net::ERR_CERT_AUTHORITY_INVALID' });
+  expect(webNavigation.onBeforeNavigate.size).toBe(1);
+  (chrome.tabs.onRemoved as unknown as ReturnType<typeof event>).fire(4);
+  expect(webNavigation.onBeforeNavigate.size).toBe(0);
+});
+
+describe('credential prompt push on page load', () => {
+  async function loadPage(has: boolean, open = true) {
+    const { ctx } = await setup();
+    (ctx.vault as unknown as { open: boolean }).open = open;
+    const hasPending = vi.mocked(ctx.credentialCaptures.hasPendingForTab).mockResolvedValue(has);
+    (chrome.tabs.onUpdated as unknown as ReturnType<typeof event>).fire(7, { status: 'complete' }, { url: 'https://a.test/' });
+    await Promise.resolve(); await Promise.resolve();
+    return hasPending;
+  }
+
+  test('tells the top frame when the tab has a staged capture', async () => {
+    const hasPending = await loadPage(true);
+    expect(hasPending).toHaveBeenCalledWith(7);
+    expect(chrome.tabs.sendMessage).toHaveBeenCalledExactlyOnceWith(7, { type: 'credentialPromptReady' }, { frameId: 0 });
+  });
+
+  test('stays quiet without a staged capture', async () => {
+    await loadPage(false);
+    expect(chrome.tabs.sendMessage).not.toHaveBeenCalled();
+  });
+
+  test('retries twice when the page has no receiver yet, then gives up', async () => {
+    vi.useFakeTimers();
+    try {
+      const { ctx } = await setup();
+      vi.mocked(chrome.tabs.sendMessage).mockRejectedValue(new Error('Receiving end does not exist.'));
+      ctx.notifyCredentialPrompt!(7);
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(chrome.tabs.sendMessage).toHaveBeenCalledTimes(3);
+    } finally { vi.useRealTimers(); }
+  });
+
+  test('does no capture work while locked', async () => {
+    const hasPending = await loadPage(true, false);
+    expect(hasPending).not.toHaveBeenCalled();
+    expect(chrome.tabs.sendMessage).not.toHaveBeenCalled();
+  });
+});
+
+describe('lock-time icon refresh', () => {
+  test('locking an open vault refreshes tab icons', async () => {
+    const { ctx } = await setup();
+    ctx.doLock();
+    expect(chrome.tabs.query).toHaveBeenCalledOnce();
+  });
+
+  test('an idle worker suspending with no vault open skips the refresh but still clears drafts', async () => {
+    const { ctx, runtime } = await setup();
+    (ctx.vault as unknown as { open: boolean }).open = false;
+    runtime.onSuspend.fire();
+    expect(chrome.tabs.query).not.toHaveBeenCalled();
+    expect(state.clearDrafts).toHaveBeenCalledOnce();
+    expect(ctx.credentialCaptures.clearAll).toHaveBeenCalledOnce();
+  });
+
+  test('browser startup refreshes icons even while locked', async () => {
+    const { ctx, runtime } = await setup();
+    (ctx.vault as unknown as { open: boolean }).open = false;
+    runtime.onStartup.fire();
+    expect(chrome.tabs.query).toHaveBeenCalledOnce();
+  });
 });

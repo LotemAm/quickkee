@@ -74,10 +74,26 @@ const vaultStatus = createVaultStatusPublisher(() => ({
 }));
 chrome.runtime.onConnect.addListener(vaultStatus.connect);
 
-function doLock() {
+function doLock(reason?: 'startup') {
+  const wasOpen = vault.isOpen();
   vault.lock(); handle = null; currentSource = null; autolock.disarm();
-  vaultStatus.publish();
-  void clearAllDrafts(); void credentialCaptures.clearAll(); refreshAllIcons();
+  vaultStatus.publish(); syncKeepalive();
+  // Drafts and captures in storage.session can outlive a worker that died without onSuspend,
+  // so always clear them. Icons only change when this worker had a vault open (or on browser
+  // start, to reset badges that survived); an idle worker suspending skips the per-tab refresh.
+  void clearAllDrafts(); void credentialCaptures.clearAll();
+  if (wasOpen || reason === 'startup') void refreshAllIcons();
+}
+
+// Push "a save/update prompt is waiting" to the tab's top frame instead of having every page
+// load poll for one. The content script still fetches the prompt via getPendingCredentialPrompt,
+// which re-checks sender authority; this message is only a hint.
+const PROMPT_READY = 'credentialPromptReady';
+function notifyCredentialPrompt(tabId: number, attempt = 0): void {
+  void chrome.tabs.sendMessage(tabId, { type: PROMPT_READY }, { frameId: 0 }).catch(() => {
+    // Receiver not ready yet (content scripts run at document_idle) — retry twice.
+    if (attempt < 2) setTimeout(() => notifyCredentialPrompt(tabId, attempt + 1), attempt === 0 ? 500 : 1_000);
+  });
 }
 
 const ctx: SwContext = {
@@ -92,7 +108,8 @@ const ctx: SwContext = {
   refreshAllIcons,
   online: onlineNow,
   persistPendingClipboardHash,
-  publishStatus: vaultStatus.publish,
+  publishStatus: () => { vaultStatus.publish(); syncKeepalive(); },
+  notifyCredentialPrompt,
 };
 
 const handle_ = makeRouter(ctx);
@@ -120,8 +137,21 @@ chrome.runtime.onMessageExternal.addListener((message: unknown, sender, sendResp
 // 0.5 is Chrome's documented floor for periodInMinutes (30s, since Chrome 120); values
 // below it are silently clamped up with a console warning, so state the real value instead
 // of relying on that clamp. Whether this alarm cadence is actually sufficient to outrun the
-// SW's 30s idle-eviction deadline is unconfirmed — see plans/reports/013-keepalive-findings.md.
-chrome.alarms.create('keepalive', { periodInMinutes: 0.5 });
+// SW's 30s idle-eviction deadline is unconfirmed.
+// The alarm exists only while a vault is open: a locked worker has nothing to keep alive,
+// and an always-on alarm would wake it every 30 s forever.
+const KEEPALIVE_ALARM = 'keepalive';
+let keepaliveArmed = false;
+function syncKeepalive(): void {
+  const want = vault.isOpen();
+  if (want === keepaliveArmed) return;
+  keepaliveArmed = want;
+  if (want) void chrome.alarms.create(KEEPALIVE_ALARM, { periodInMinutes: 0.5 });
+  else void chrome.alarms.clear(KEEPALIVE_ALARM);
+}
+// Alarms outlive the worker; the vault (in memory) does not, so drop any alarm a previous
+// worker instance left behind. The vault is never open at startup.
+void chrome.alarms.clear(KEEPALIVE_ALARM);
 
 // retry deferred cloud uploads when connectivity returns or on the keepalive tick
 async function tryRetry() {
@@ -148,17 +178,25 @@ chrome.alarms.onAlarm.addListener(a => {
 });
 
 // lock on browser close / SW suspend
-chrome.runtime.onSuspend.addListener(doLock);
-chrome.runtime.onStartup.addListener(doLock);
+chrome.runtime.onSuspend.addListener(() => doLock());
+chrome.runtime.onStartup.addListener(() => doLock('startup'));
 
 // per-tab icon
 chrome.tabs.onUpdated.addListener((tabId, info, tab) => {
+  if (info.status === 'complete' && vault.isOpen()) {
+    // A staged capture survives the post-submit navigation; tell the new page to show its prompt.
+    // Locked: no capture work at all (doLock already cleared captures).
+    void credentialCaptures.hasPendingForTab(tabId).then(has => { if (has) notifyCredentialPrompt(tabId); }).catch(() => {});
+  }
   if (info.status === 'complete' && tab.url) {
     if (warnedTabs.has(tabId)) return; // cert warning badge takes priority
     void updateIconForTab(tabId, tab.url, vault);
   }
 });
-chrome.tabs.onRemoved.addListener(tabId => { void credentialCaptures.clearTab(tabId); });
+chrome.tabs.onRemoved.addListener(tabId => {
+  removeWarnedTab(tabId);
+  void credentialCaptures.clearTab(tabId);
+});
 async function refreshAllIcons() {
   const tabs = await chrome.tabs.query({});
   for (const t of tabs) {
@@ -171,17 +209,31 @@ chrome.sidePanel?.setPanelBehavior?.({ openPanelOnActionClick: false }).catch(()
 
 // certificate error warning badge
 // Clear the warning when a new top-frame navigation starts so a stale ! doesn't linger.
-chrome.webNavigation.onBeforeNavigate.addListener(details => {
-  if (details.frameId === 0) warnedTabs.delete(details.tabId);
-});
+// The navigation listener is registered only while some tab is warned, so ordinary browsing
+// (every frame of every tab) does not wake the worker. This is safe in MV3 despite being
+// registered asynchronously: `warnedTabs` lives only in this worker's memory and only
+// `onErrorOccurred` below fills it, so a restarted worker starts empty and needs no listener.
+function onTopNavigation(details: chrome.webNavigation.WebNavigationBaseCallbackDetails) {
+  if (details.frameId !== 0) return;
+  removeWarnedTab(details.tabId);
+}
+function addWarnedTab(tabId: number) {
+  if (warnedTabs.size === 0) chrome.webNavigation.onBeforeNavigate.addListener(onTopNavigation);
+  warnedTabs.add(tabId);
+}
+function removeWarnedTab(tabId: number) {
+  if (!warnedTabs.delete(tabId)) return;
+  if (warnedTabs.size === 0) chrome.webNavigation.onBeforeNavigate.removeListener(onTopNavigation);
+}
 
+// Certificate errors only happen on https, so plain-http and non-web frames never wake the worker.
 chrome.webNavigation.onErrorOccurred.addListener(details => {
   if (details.frameId !== 0 || !shouldWarnCertError(details)) return;
-  warnedTabs.add(details.tabId);
+  addWarnedTab(details.tabId);
   void chrome.action.setBadgeText({ tabId: details.tabId, text: '!' });
   void chrome.action.setBadgeBackgroundColor({ tabId: details.tabId, color: '#dc2626' });
   void chrome.action.setTitle({ tabId: details.tabId, title: 'Warning: certificate error on this site' });
-});
+}, { url: [{ schemes: ['https'] }] });
 
 // Registered synchronously (not via dynamic import) so the test-command listener is live
 // before the E2E harness can send its first `__qk: 'test'` message; a dynamic import here

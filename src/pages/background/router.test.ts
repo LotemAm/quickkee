@@ -1419,6 +1419,25 @@ describe('credential capture', () => {
     expect(await handle_(request, contentSender())).toEqual({ ok: true, staged: true });
   });
 
+  test('notifies the sender tab only after a capture was actually staged', async () => {
+    const { ctx, handle_ } = makeCtx();
+    const notify = vi.fn();
+    ctx.notifyCredentialPrompt = notify;
+    const request = { type: 'stageCredentialCapture' as const, username: 'octocat', password: 'new-secret', kind: 'login' as const };
+    expect(await handle_(request, contentSender())).toEqual({ ok: false, error: 'locked' });
+
+    await unlockHappyPath(handle_);
+    expect(await handle_(request, contentSender('https://github.com/login', 7, 2))).toEqual({ ok: false, error: 'forbidden' });
+    expect(await handle_({ ...request, password: '' }, contentSender())).toEqual({ ok: false, error: 'invalidCapture' });
+    vi.mocked(loadSettings).mockResolvedValue({ ...DEFAULT_SETTINGS_STUB, offerToSaveCredentials: false });
+    expect(await handle_(request, contentSender())).toEqual({ ok: true, staged: false });
+    expect(notify).not.toHaveBeenCalled();
+
+    vi.mocked(loadSettings).mockResolvedValue(DEFAULT_SETTINGS_STUB);
+    expect(await handle_(request, contentSender('https://github.com/login', 9))).toEqual({ ok: true, staged: true });
+    expect(notify).toHaveBeenCalledExactlyOnceWith(9);
+  });
+
   test('does not stage after a concurrent vault lock while settings are loading', async () => {
     const { handle_, doLock } = makeCtx();
     await unlockHappyPath(handle_);
