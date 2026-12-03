@@ -1105,3 +1105,66 @@ test('a serialize queued behind another fails if the session ends before it runs
   await first.catch(() => undefined); // the in-flight save may finish or fail; it must not hang
   await expect(second).rejects.toThrow(/staleSession|locked/);
 });
+
+test('getTree emits exactly the summary shape across entry kinds', async () => {
+  const v = new Vault(); await v.open(fixture(), 'correct horse', null);
+  const db = v['db']!;
+  const create = (title: string) => {
+    const e = db.createEntry(db.getDefaultGroup());
+    e.fields.set('Title', title);
+    return e;
+  };
+  const login = create('Login');
+  login.fields.set('UserName', 'alice');
+  login.fields.set('URL', 'https://example.com');
+  login.fields.set('Password', kdbxweb.ProtectedValue.fromString('pw'));
+  login.fields.set('Secret', kdbxweb.ProtectedValue.fromString('custom'));
+  const expired = create('Expired');
+  expired.times.expires = true; expired.times.expiryTime = new Date(0);
+  const card = create('Card');
+  card.fields.set(CARD_FLAG_KEY, '1');
+  const totp = create('Totp');
+  totp.fields.set(OTP_FIELD_KEY, kdbxweb.ProtectedValue.fromString('otpauth://totp/x?secret=JBSWY3DPEHPK3PXP&period=45'));
+  const attached = create('Attached');
+  attached.binaries.set('a.txt', await db.createBinary(new Uint8Array([1]).buffer));
+
+  const tree = v.getTree();
+
+  const plain = {
+    username: '', url: '', expired: false, isCard: false, hasTotp: false, totpPeriod: null, hasAttachments: false,
+  };
+  // The fixture's default group already holds an entry; compare only the ones added here.
+  const added = [login, expired, card, totp, attached].map(e => e.uuid.id);
+  expect(tree.entries.filter(e => added.includes(e.id))).toEqual([
+    { ...plain, id: login.uuid.id, title: 'Login', username: 'alice', url: 'https://example.com' },
+    { ...plain, id: expired.uuid.id, title: 'Expired', expired: true },
+    { ...plain, id: card.uuid.id, title: 'Card', isCard: true },
+    { ...plain, id: totp.uuid.id, title: 'Totp', hasTotp: true, totpPeriod: 45 },
+    { ...plain, id: attached.uuid.id, title: 'Attached', hasAttachments: true },
+  ]);
+  const sites = tree.children.find(c => c.name === 'Sites')!;
+  expect(sites.entries.map(e => e.title)).toEqual(['GitHub']);
+  for (const entry of [...tree.entries, ...sites.entries]) {
+    expect(Object.keys(entry).sort()).toEqual([
+      'expired', 'hasAttachments', 'hasTotp', 'id', 'isCard', 'title', 'totpPeriod', 'url', 'username',
+    ]);
+  }
+});
+
+test('getTree never decrypts passwords or custom protected fields', async () => {
+  const v = new Vault(); await v.open(fixture(), 'correct horse', null);
+  const db = v['db']!;
+  const e = db.createEntry(db.getDefaultGroup());
+  e.fields.set('Title', 'Probe');
+  e.fields.set('Password', kdbxweb.ProtectedValue.fromString('pw-sentinel-123'));
+  e.fields.set('Secret', kdbxweb.ProtectedValue.fromString('custom-sentinel-456'));
+  const seen: string[] = [];
+  const original = kdbxweb.ProtectedValue.prototype.getText;
+  const spy = vi.spyOn(kdbxweb.ProtectedValue.prototype, 'getText').mockImplementation(function (this: kdbxweb.ProtectedValue) {
+    const text = original.call(this); seen.push(text); return text;
+  });
+  try { v.getTree(); } finally { spy.mockRestore(); }
+  expect(seen).not.toContain('pw-sentinel-123');
+  expect(seen).not.toContain('custom-sentinel-456');
+  expect(seen).not.toContain('s3cr3t'); // fixture password
+});

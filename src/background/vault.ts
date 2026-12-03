@@ -330,12 +330,7 @@ export class Vault {
     // entriesForUrl (see isRecycleBin above).
     const build = (g: kdbxweb.KdbxGroup): TreeNode => ({
       groupId: g.uuid.id, name: str(g.name),
-      entries: g.entries.map(e => { const v = this.toView(e);
-        return {
-          id: v.id, title: v.title, username: v.username, url: v.url, expired: v.expired,
-          isCard: v.isCard, hasTotp: v.hasTotp, totpPeriod: v.totpPeriod,
-          hasAttachments: v.attachments.length > 0,
-        }; }),
+      entries: g.entries.map(e => this.toSummary(e)),
       children: g.groups.filter(c => !this.isRecycleBin(c)).map(build),
     });
     return build(this.root);
