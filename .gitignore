@@ -383,6 +383,8 @@ $RECYCLE.BIN/
 # build
 /dist
 /dist_chrome
+/dist_chrome_test
+/dist_chrome_e2e_prod
 /dist_firefox
 /quickkee.zip
 /release

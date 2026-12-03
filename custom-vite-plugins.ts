@@ -26,6 +26,21 @@ export function requireOAuthClients(nativeGoogleClientId: string | undefined): P
   };
 }
 
+// A release must never contain the E2E test seam (gated on VITE_QK_TEST).
+// Vite lets process.env override .env files, so a stray shell variable would leak into production.
+export function forbidTestSeamInProduction(): Plugin {
+  return {
+    name: 'forbid-test-seam-in-production',
+    configResolved(config) {
+      if (config.command !== 'build' || config.mode !== 'production') return;
+      const value = config.env.VITE_QK_TEST;
+      if (typeof value === 'string' && value.trim() !== '') {
+        throw new Error('Production build refuses VITE_QK_TEST: unset it before building a release.');
+      }
+    },
+  };
+}
+
 // plugin to remove dev icons from prod build
 export function stripDevIcons (isDev: boolean) {
   if (isDev) return null

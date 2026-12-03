@@ -35,8 +35,10 @@ On first installation, a welcome tab helps you create a database or open an exis
 | `yarn typecheck` | Check TypeScript |
 | `yarn lint` | Run ESLint |
 | `yarn test` | Run unit tests |
-| `yarn test:e2e` | Build and run the Playwright extension tests |
+| `yarn test:e2e` | Build a test extension into `dist_chrome_test/` and run the Playwright tests |
 | `yarn build:production` | Produce `release/quickkee.zip` |
+
+E2E and test builds never write `dist_chrome/`; only `yarn dev:chrome` and `yarn build:chrome` / `build:production` do.
 
 ## Cloud sync
 

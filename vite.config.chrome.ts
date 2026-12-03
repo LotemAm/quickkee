@@ -4,11 +4,17 @@ import { crx, type ManifestV3Export } from '@crxjs/vite-plugin';
 import zip from 'vite-plugin-zip-pack';
 import baseConfig, { baseManifest, baseBuildOptions } from './vite.config.base.ts'
 
-const outDir = resolve(import.meta.dirname, 'dist_chrome');
 const releaseDir = resolve(import.meta.dirname, 'release');
 
-export default defineConfig(({ mode }) =>
-  mergeConfig(baseConfig, {
+/** Test builds must never overwrite the unpacked install in dist_chrome. QK_OUT_DIR overrides (relative to repo root). */
+export function outDirFor(mode: string, override = process.env.QK_OUT_DIR): string {
+  if (override) return resolve(import.meta.dirname, override);
+  return resolve(import.meta.dirname, mode === 'test' ? 'dist_chrome_test' : 'dist_chrome');
+}
+
+export default defineConfig(({ mode }) => {
+  const outDir = outDirFor(mode);
+  return mergeConfig(baseConfig, {
     plugins: [
       crx({
         manifest: {
@@ -23,7 +29,8 @@ export default defineConfig(({ mode }) =>
           injectCss: true,
         }
       }),
-      mode === 'production' && zip({
+      // An overridden output folder is test-only and must not replace the release zip.
+      mode === 'production' && !process.env.QK_OUT_DIR && zip({
         inDir: outDir,
         outDir: releaseDir,
         outFileName: 'quickkee.zip',
@@ -41,5 +48,5 @@ export default defineConfig(({ mode }) =>
         },
       },
     },
-  })
-)
+  });
+})

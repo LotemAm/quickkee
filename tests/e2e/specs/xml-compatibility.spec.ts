@@ -233,40 +233,39 @@ for (const version of [3, 4] as const) {
 }
 
 // The production worker must be observed directly too: the test build has extra commands.
-// Rebuild only with no fixture context open, and restore the test build for subsequent specs.
+// Build production into its own folder so the test build (and the maintainer's dist_chrome) stay untouched.
 // eslint-disable-next-line no-empty-pattern
 test('production extension worker has no native XML globals before opening a vault', async ({}, testInfo) => {
-  // Two bounded builds (60s each), plus worker startup and observation.
-  test.setTimeout(180_000);
+  // One bounded build (60s), plus worker startup and observation.
+  test.setTimeout(120_000);
   const yarn = process.platform === 'win32' ? 'yarn.cmd' : 'yarn';
-  // Windows command shims require cmd.exe; these build script names are fixed below.
-  const build = (script: 'build:production' | 'build:chrome:test') => execFileSync(yarn, [script], {
+  // Windows command shims require cmd.exe; the build script name is fixed below.
+  const build = () => execFileSync(yarn, ['build:production'], {
     cwd: process.cwd(), windowsHide: true, timeout: 60_000, shell: process.platform === 'win32',
     // This runtime-only check never authenticates. Keep it independent of
     // ignored local .env files and release-only CI secrets.
     env: {
       ...process.env,
+      QK_OUT_DIR: 'dist_chrome_e2e_prod',
       VITE_DROPBOX_CLIENT_ID: 'quickkeee2eclient',
       VITE_GDRIVE_WEB_CLIENT_ID: '123456789-testclient.apps.googleusercontent.com',
     },
   });
+  build();
+  const extension = resolve('dist_chrome_e2e_prod');
+  const context = await chromium.launchPersistentContext(testInfo.outputPath('production-profile'), {
+    headless: false, args: ['--disable-extensions-except=' + extension, '--load-extension=' + extension, '--no-first-run'],
+  });
   try {
-    build('build:production');
-    const extension = resolve('dist_chrome');
-    const context = await chromium.launchPersistentContext(testInfo.outputPath('production-profile'), {
-      headless: false, args: ['--disable-extensions-except=' + extension, '--load-extension=' + extension, '--no-first-run'],
-    });
-    try {
-      const worker = context.serviceWorkers()[0] ?? await context.waitForEvent('serviceworker');
-      const globals = await worker.evaluate(() => ({
-        DOMParser: typeof globalThis.DOMParser, XMLSerializer: typeof globalThis.XMLSerializer,
-      }));
-      expect(globals).toEqual({ DOMParser: 'undefined', XMLSerializer: 'undefined' });
-      console.log('XML_PRODUCTION_RUNTIME ' + JSON.stringify({ phase: 'before-open', ...globals }));
-      const page = await openExtensionPage(context, new URL(worker.url()).host, 'src/pages/popup/index.html');
-      expect(await request(page, { type: 'getStatus' })).toMatchObject({ ok: true, locked: true });
-      const noTestHarness = await page.evaluate(() => !('__qkTest' in window));
-      expect(noTestHarness).toBe(true);
-    } finally { await context.close(); }
-  } finally { build('build:chrome:test'); }
+    const worker = context.serviceWorkers()[0] ?? await context.waitForEvent('serviceworker');
+    const globals = await worker.evaluate(() => ({
+      DOMParser: typeof globalThis.DOMParser, XMLSerializer: typeof globalThis.XMLSerializer,
+    }));
+    expect(globals).toEqual({ DOMParser: 'undefined', XMLSerializer: 'undefined' });
+    console.log('XML_PRODUCTION_RUNTIME ' + JSON.stringify({ phase: 'before-open', ...globals }));
+    const page = await openExtensionPage(context, new URL(worker.url()).host, 'src/pages/popup/index.html');
+    expect(await request(page, { type: 'getStatus' })).toMatchObject({ ok: true, locked: true });
+    const noTestHarness = await page.evaluate(() => !('__qkTest' in window));
+    expect(noTestHarness).toBe(true);
+  } finally { await context.close(); }
 });

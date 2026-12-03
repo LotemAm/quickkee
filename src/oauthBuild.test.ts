@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { resolve } from 'node:path';
+import { basename, resolve } from 'node:path';
 import { resolveConfig } from 'vite';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import { requireOAuthClients } from '../custom-vite-plugins';
@@ -10,6 +10,8 @@ const validGoogleId = '123456789-testwebclient.apps.googleusercontent.com';
 beforeEach(() => {
   vi.stubEnv('VITE_DROPBOX_CLIENT_ID', validDropboxId);
   vi.stubEnv('VITE_GDRIVE_WEB_CLIENT_ID', validGoogleId);
+  // vitest.config.ts sets VITE_QK_TEST=0 for unit tests; model a clean release shell.
+  vi.stubEnv('VITE_QK_TEST', '');
 });
 
 afterEach(() => vi.unstubAllEnvs());
@@ -69,4 +71,24 @@ test.each([
   vi.stubEnv('VITE_DROPBOX_CLIENT_ID', '');
   vi.stubEnv('VITE_GDRIVE_WEB_CLIENT_ID', '');
   await expect(resolveChromeConfig(mode, command)).resolves.toBeDefined();
+});
+
+test('production build refuses VITE_QK_TEST', async () => {
+  vi.stubEnv('VITE_QK_TEST', '1');
+  await expect(resolveChromeConfig().then(() => undefined)).rejects.toThrow('VITE_QK_TEST');
+}, 20_000);
+
+test('test mode may set VITE_QK_TEST', async () => {
+  vi.stubEnv('VITE_QK_TEST', '1');
+  await expect(resolveChromeConfig('test')).resolves.toBeDefined();
+});
+
+test.each([
+  ['test', 'dist_chrome_test'],
+  ['production', 'dist_chrome'],
+  ['development', 'dist_chrome'],
+])('%s builds into %s', async (mode, folder) => {
+  vi.stubEnv('QK_OUT_DIR', ''); // Empty is falsy, so outDirFor uses the mode default.
+  const config = await resolveChromeConfig(mode);
+  expect(basename(config.build.outDir)).toBe(folder);
 });
