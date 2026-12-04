@@ -1,4 +1,5 @@
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import '@testing-library/jest-dom/vitest';
 import type { TreeNode } from '../../shared/entry';
 import { SYNC_PROBLEM_TEXT } from '../../shared/syncProblem';
 
@@ -6,6 +7,8 @@ const mocks = vi.hoisted(() => ({
   sendToSW: vi.fn(),
   refresh: vi.fn(),
   dirty: false,
+  editorFactory: vi.fn(),
+  healthFactory: vi.fn(),
 }));
 
 vi.mock('../../shared/useStatus', () => ({
@@ -24,16 +27,22 @@ vi.mock('../../shared/openEntry', () => ({
   consumeOpenEntry: vi.fn().mockResolvedValue(null),
   watchOpenEntry: vi.fn().mockReturnValue(() => {}),
 }));
-vi.mock('./PasswordHealthCenter', () => ({
-  PasswordHealthCenter: ({ onOpenEntry }: { onOpenEntry: (id: string) => Promise<boolean> }) => (
-    <button onClick={() => void onOpenEntry('entry-1')}>Open health fixture</button>
-  ),
-}));
-vi.mock('./EntryEditor', () => ({
-  EntryEditor: ({ entryId, groupId }: { entryId: string | null; groupId?: string }) => (
-    <div>Editor {entryId} in {groupId}</div>
-  ),
-}));
+vi.mock('./PasswordHealthCenter', () => {
+  mocks.healthFactory();
+  return {
+    PasswordHealthCenter: ({ onOpenEntry }: { onOpenEntry: (id: string) => Promise<boolean> }) => (
+      <button onClick={() => void onOpenEntry('entry-1')}>Open health fixture</button>
+    ),
+  };
+});
+vi.mock('./EntryEditor', () => {
+  mocks.editorFactory();
+  return {
+    EntryEditor: ({ entryId, groupId }: { entryId: string | null; groupId?: string }) => (
+      <div>Editor {entryId} in {groupId}</div>
+    ),
+  };
+});
 vi.mock('./PanelActionsMenu', () => ({ PanelActionsMenu: () => null }));
 vi.mock('./TotpImportDialog', () => ({ TotpImportDialog: () => null }));
 
@@ -60,6 +69,41 @@ beforeEach(() => {
 });
 
 afterEach(() => vi.unstubAllGlobals());
+
+// First test in this file, so no earlier test has loaded the lazy views.
+test('loads the editor when idle and the health view on demand, keeping the vault list until it renders', async () => {
+  const idle: (() => void)[] = [];
+  vi.stubGlobal('requestIdleCallback', (run: () => void) => idle.push(run));
+  vi.stubGlobal('cancelIdleCallback', vi.fn());
+  // Unmounted here, while the idle stubs still exist (afterEach removes them before cleanup).
+  const { unmount } = render(<Panel />);
+  fireEvent.click(await screen.findByRole('button', { name: 'Sites' }));
+  const row = await screen.findByRole('button', { name: /Fixture login/ });
+  expect(idle).toHaveLength(1);
+  expect(mocks.editorFactory).not.toHaveBeenCalled();
+  expect(mocks.healthFactory).not.toHaveBeenCalled();
+
+  await act(async () => { idle[0](); });
+  expect(mocks.editorFactory).toHaveBeenCalledOnce();
+  fireEvent.click(row);
+  expect(await screen.findByText('Editor entry-1 in sites')).toBeInTheDocument();
+
+  // Record every DOM change: no frame may show neither the vault list nor the health view.
+  const blankFrames: string[] = [];
+  const observer = new MutationObserver(() => {
+    const text = document.body.textContent ?? '';
+    if (!text.includes('Fixture login') && !text.includes('Open health fixture')) blankFrames.push(text);
+  });
+  observer.observe(document.body, { subtree: true, childList: true, characterData: true });
+  fireEvent.click(screen.getByRole('button', { name: 'Health view' }));
+  expect(screen.getByRole('button', { name: /Fixture login/ })).toBeInTheDocument();
+  expect(await screen.findByRole('button', { name: 'Open health fixture' })).toBeInTheDocument();
+  observer.disconnect();
+  expect(blankFrames).toEqual([]);
+  expect(mocks.healthFactory).toHaveBeenCalledOnce();
+  expect(mocks.editorFactory).toHaveBeenCalledOnce();
+  unmount();
+});
 
 test('opens a health finding in the existing Vault editor and containing group', async () => {
   render(<Panel />);

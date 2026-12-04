@@ -19,12 +19,20 @@ import type { TreeNode } from '../../shared/entry';
 import { mergeTotpImportChunks, type TotpImportAssignment, type TotpImportResult } from '../../shared/totpImport';
 import { googleAuthenticatorImporter } from '../../background/totpImport';
 import { DEFAULT_PWGEN, type PwGenOpts } from '../../shared/pwgen';
-import { EntryEditor } from './EntryEditor';
+import { lazyComponent, LazyLoadAlert } from '../../shared/lazyComponent';
 import { PanelActionsMenu } from './PanelActionsMenu';
-import { TotpImportDialog } from './TotpImportDialog';
 import { decodeQrImage } from '../../shared/decodeQrImage';
-import { PasswordHealthCenter } from './PasswordHealthCenter';
 import { flattenGroups } from '../../shared/groups';
+
+const EntryEditorView = lazyComponent(() => import('./EntryEditor'), 'EntryEditor');
+const PasswordHealthCenterView = lazyComponent(() => import('./PasswordHealthCenter'), 'PasswordHealthCenter');
+const TotpImportDialogView = lazyComponent(() => import('./TotpImportDialog'), 'TotpImportDialog');
+const preloadEntryEditor = () => { void EntryEditorView.preload(); };
+const preloadHealth = () => { void PasswordHealthCenterView.preload(); };
+/** Runs `show` once the editor can render, so the current view stays until it renders in the same frame. */
+function openEditor(show: () => void) {
+  void EntryEditorView.preload().then(ok => { if (ok) show(); });
+}
 
 function findGroup(node: TreeNode, id: string): TreeNode | null {
   if (node.groupId === id) return node;
@@ -178,6 +186,9 @@ function UnlockedPanel({ dirty, refresh, unlockNotice }: {
   const [savingTotpImport, setSavingTotpImport] = useState(false);
   const [view, setView] = useState<'vault' | 'health'>('vault');
   const totpFileInput = useRef<HTMLInputElement>(null);
+  const EntryEditor = EntryEditorView.useComponent();
+  const PasswordHealthCenter = PasswordHealthCenterView.useComponent();
+  const TotpImportDialog = TotpImportDialogView.useComponent();
   const savedTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   useEffect(() => () => { if (savedTimer.current !== null) clearTimeout(savedTimer.current); }, []);
   useEffect(() => {
@@ -230,6 +241,9 @@ function UnlockedPanel({ dirty, refresh, unlockNotice }: {
     if (isAlive()) void refresh();
   }
   useEffect(() => { void reload(); }, [reload]);
+  // Most panel sessions open an entry: warm the editor once the vault list is on screen.
+  const treeLoaded = tree !== null;
+  useEffect(() => treeLoaded ? EntryEditorView.preloadWhenIdle() : undefined, [treeLoaded]);
   useEffect(() => {
     const isAlive = captureLifetime();
     consumeOpenEntry().then(id => { if (isAlive() && id) setPendingOpenEntry(id); });
@@ -237,6 +251,7 @@ function UnlockedPanel({ dirty, refresh, unlockNotice }: {
   }, [captureLifetime]);
   useEffect(() => {
     if (!pendingOpenEntry || !tree) return;
+    preloadEntryEditor();
     const found = findEntryGroup(tree, pendingOpenEntry);
     if (found) {
       setSelGroup(found.groupId);
@@ -263,7 +278,7 @@ function UnlockedPanel({ dirty, refresh, unlockNotice }: {
 
   async function openHealthEntry(entryId: string): Promise<boolean> {
     const isAlive = captureLifetime();
-    const latestTree = await reload();
+    const [latestTree] = await Promise.all([reload(), EntryEditorView.preload()]);
     if (!isAlive() || !latestTree) return false;
     const found = findEntryGroup(latestTree, entryId);
     if (!found) return false;
@@ -290,6 +305,8 @@ function UnlockedPanel({ dirty, refresh, unlockNotice }: {
     if (!files?.length) return;
     setReadingTotpQr(true);
     setTotpImportError('');
+    // The review dialog's chunk loads while the QR images are decoded.
+    const dialogReady = TotpImportDialogView.preload();
     try {
       const chunks = [];
       for (const file of Array.from(files)) {
@@ -297,7 +314,9 @@ function UnlockedPanel({ dirty, refresh, unlockNotice }: {
         if (!isAlive()) return;
         chunks.push(googleAuthenticatorImporter.parse(decoded));
       }
-      setTotpImport(mergeTotpImportChunks(chunks));
+      const merged = mergeTotpImportChunks(chunks);
+      if (!await dialogReady || !isAlive()) return;
+      setTotpImport(merged);
     } catch (error) {
       if (isAlive()) setTotpImportError(error instanceof Error ? error.message : 'Could not import authenticator QR code');
     } finally {
@@ -353,7 +372,9 @@ function UnlockedPanel({ dirty, refresh, unlockNotice }: {
           <button className="segmented-item" aria-label="Vault view" aria-pressed={view === 'vault'}
             onClick={() => setView('vault')}><Database size={13} /> Vault</button>
           <button className="segmented-item" aria-label="Health view" aria-pressed={view === 'health'}
-            onClick={() => setView('health')}><ShieldCheck size={13} /> Health</button>
+            onPointerEnter={preloadHealth} onFocus={preloadHealth}
+            onClick={() => void PasswordHealthCenterView.preload().then(ok => { if (ok) setView('health'); })}>
+            <ShieldCheck size={13} /> Health</button>
         </nav>
         <div className="flex items-center gap-1">
           <input ref={totpFileInput} className="hidden" type="file" accept="image/*" multiple
@@ -376,6 +397,7 @@ function UnlockedPanel({ dirty, refresh, unlockNotice }: {
         </div>
       </header>
 
+      <LazyLoadAlert />
       {unlockNotice && <p role="status" className="mx-3 mt-2 text-xs" style={{ color: 'var(--text-muted)' }}>{unlockNotice}</p>}
 
       {totpImportError && !totpImport && (
@@ -385,7 +407,7 @@ function UnlockedPanel({ dirty, refresh, unlockNotice }: {
         </div>
       )}
 
-      {view === 'health' ? (
+      {view === 'health' && PasswordHealthCenter ? (
         <PasswordHealthCenter onOpenEntry={openHealthEntry} />
       ) : (<>
       <div className="flex flex-1 min-h-0">
@@ -412,15 +434,15 @@ function UnlockedPanel({ dirty, refresh, unlockNotice }: {
                 onChange={e => setQuery(e.target.value)} />
             </div>
             <button className="icon-btn" aria-label="Add entry" title={selGroup ? 'Add entry' : 'Select a group first'}
-              disabled={!selGroup}
-              onClick={() => { setCreatingEntry(true); setSelEntry(null); }}>
+              disabled={!selGroup} onPointerEnter={preloadEntryEditor} onFocus={preloadEntryEditor}
+              onClick={() => openEditor(() => { setCreatingEntry(true); setSelEntry(null); })}>
               <Plus size={16} />
             </button>
           </div>
           <div className="flex-1 overflow-auto py-2">
             {shown.length > 0
               ? shown.map(e => (
-                <button key={e.id} onClick={() => { setSelEntry(e.id); setCreatingEntry(false); }}
+                <button key={e.id} onClick={() => openEditor(() => { setSelEntry(e.id); setCreatingEntry(false); })}
                   className="flex items-center gap-2 w-full text-left text-sm rounded-md py-1.5 px-3 transition-colors"
                   style={{
                     color: 'var(--text)',
@@ -450,7 +472,7 @@ function UnlockedPanel({ dirty, refresh, unlockNotice }: {
       </div>
 
       {/* Bottom: entry details / edit / create */}
-      {(selEntry || creatingEntry) && (
+      {(selEntry || creatingEntry) && EntryEditor && (
         <div className="flex flex-col shrink-0" style={{ height: '45vh', borderTop: '1px solid var(--border)', background: 'var(--bg)' }}>
           <EntryEditor entryId={creatingEntry ? null : selEntry} groupId={editorGroupId}
             groups={groupOptions}
@@ -476,7 +498,7 @@ function UnlockedPanel({ dirty, refresh, unlockNotice }: {
             onDeleted={() => { if (captureLifetime()()) { setSelEntry(null); void refresh(); void reload(); } }} />
         </div>)}
       </>)}
-      {totpImport && tree && (
+      {totpImport && TotpImportDialog && tree && (
         <TotpImportDialog result={totpImport} tree={tree} defaultGroupId={selGroup ?? tree.groupId}
           busy={savingTotpImport} error={totpImportError}
           onCancel={() => { setTotpImport(null); setTotpImportError(''); }}
