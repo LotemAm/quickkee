@@ -50,6 +50,7 @@ vi.mock('../../background/cache', () => ({
 vi.mock('../../background/sync', () => ({
   openCloud: vi.fn(),
   saveCloud: vi.fn(),
+  getSyncProblem: vi.fn(),
 }));
 vi.mock('../../background/quickUnlockStore', () => ({
   loadQuickUnlockEnrollment: vi.fn(),
@@ -68,7 +69,7 @@ import {
 } from '../../background/fileHandle';
 import { loadSettings } from '../../shared/settings';
 import { getCache, putCache, cacheKey, type CacheRecord } from '../../background/cache';
-import { openCloud, saveCloud, type SyncDeps } from '../../background/sync';
+import { openCloud, saveCloud, getSyncProblem, type SyncDeps } from '../../background/sync';
 import type { CloudFileSource } from '../../shared/dbSource';
 import {
   clearQuickUnlockEnrollment,
@@ -1479,6 +1480,49 @@ describe('cloud reconnect flag', () => {
       ok: true, source: 'cloud', provider: 'dropbox', pendingUpload: true, online: true, lastSyncedAt: 5,
       ...(needsReconnect ? { needsReconnect: true } : {}),
     });
+  });
+});
+
+describe('permanent cloud problem', () => {
+  const source: CloudFileSource = { kind: 'cloud', provider: 'dropbox', fileId: 'f1', basedOnRev: 'r1' };
+  const outcome = { basedOnRev: 'r1', merged: false, pendingUpload: true };
+
+  test.each([
+    ['remoteMissing', false],
+    ['accessDenied', false],
+    ['remoteUndecryptable', true],
+  ] as const)('getSyncStatus reports %s in the reconnect field (reconnect flag %s)', async (problem, reconnect) => {
+    const { ctx, handle_ } = makeCtx();
+    ctx.setCurrentSource(source);
+    ctx.needsReconnect = () => reconnect;
+    vi.mocked(getSyncProblem).mockReturnValueOnce(problem);
+    vi.mocked(getCache).mockResolvedValue({ bytes: new ArrayBuffer(0), basedOnRev: 'r1', lastSyncedAt: 5, pendingUpload: true });
+    expect(await handle_({ type: 'getSyncStatus' })).toStrictEqual({
+      ok: true, source: 'cloud', provider: 'dropbox', pendingUpload: true, online: true, lastSyncedAt: 5,
+      needsReconnect: problem,
+    });
+    expect(getSyncProblem).toHaveBeenCalledExactlyOnceWith(cacheKey('dropbox', 'f1'));
+  });
+
+  test('getSyncStatus omits the field without a problem or reconnect flag', async () => {
+    const { ctx, handle_ } = makeCtx();
+    ctx.setCurrentSource(source);
+    vi.mocked(getCache).mockResolvedValue(null);
+    expect(await handle_({ type: 'getSyncStatus' })).not.toHaveProperty('needsReconnect');
+  });
+
+  test('save reports the problem and still succeeds', async () => {
+    const { ctx, handle_ } = makeCtx();
+    ctx.setCurrentSource(source);
+    vi.mocked(saveCloud).mockResolvedValueOnce({ ...outcome, problem: 'remoteMissing' });
+    expect(await handle_({ type: 'save' })).toStrictEqual({ ok: true, syncProblem: 'remoteMissing' });
+  });
+
+  test('save omits syncProblem without a problem', async () => {
+    const { ctx, handle_ } = makeCtx();
+    ctx.setCurrentSource(source);
+    vi.mocked(saveCloud).mockResolvedValueOnce(outcome);
+    expect(await handle_({ type: 'save' })).toStrictEqual({ ok: true });
   });
 });
 

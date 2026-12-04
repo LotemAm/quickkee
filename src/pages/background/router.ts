@@ -12,7 +12,7 @@ import type { Request, Response } from '../../shared/messages';
 import { CARDHOLDER_NAME_KEY } from '../../shared/entry';
 import { arrayBufferToBase64, base64ToArrayBuffer } from '../../shared/bytes';
 import { providerFor, __hasOverride, type ProviderMode } from './cloudRouting';
-import { openCloud, saveCloud, type SyncDeps } from '../../background/sync';
+import { openCloud, saveCloud, getSyncProblem, type SyncDeps } from '../../background/sync';
 import { getAccessToken, disconnect, DROPBOX_OAUTH, hasStoredRefreshToken } from '../../background/sources/oauth';
 import { disconnectGoogle, getGoogleAccessToken, isGoogleConnected } from '../../background/sources/googleOAuth';
 import { getCache, cacheKey } from '../../background/cache';
@@ -326,7 +326,7 @@ async function persistVault(ctx: SwContext): Promise<ResponseFor<'save'>> {
       const out = await saveCloud(currentSource, depsFor(ctx, currentSource));
       if (out.authRequired) ctx.markReconnectNeeded?.(currentSource);
       else if (!out.pendingUpload) ctx.clearReconnectNeeded?.();
-      return out.merged ? { ok: true, merged: true } : { ok: true };
+      return { ok: true, ...(out.merged ? { merged: true } : {}), ...(out.problem ? { syncProblem: out.problem } : {}) };
     } catch { return { ok: false, error: 'saveFailed' }; }
   }
   const handle = ctx.getHandle();
@@ -543,10 +543,13 @@ export function makeRouter(ctx: SwContext) {
         // pending was reflected here. Reusing the pre-await snapshot would be a behavior
         // change from the original — see router.test.ts for the characterization test.
         currentSource = ctx.getCurrentSource();
+        const { provider, fileId } = currentSource as CloudFileSource;
+        // A permanent problem outranks an expired sign-in: signing in again would not fix it.
+        const attention = getSyncProblem(cacheKey(provider, fileId)) ?? (ctx.needsReconnect?.() ? true : undefined);
         return {
-          ok: true, source: 'cloud', provider: (currentSource as CloudFileSource).provider,
+          ok: true, source: 'cloud', provider,
           pendingUpload: rec?.pendingUpload ?? false, online: ctx.online(), lastSyncedAt: rec?.lastSyncedAt,
-          ...(ctx.needsReconnect?.() ? { needsReconnect: true } : {}),
+          ...(attention ? { needsReconnect: attention } : {}),
         };
       }
       case 'disconnectCloud': {

@@ -7,6 +7,7 @@ import type { TotpImportAssignment } from './totpImport';
 import type { PasswordHealthReport } from './passwordHealth';
 import type { QuickUnlockSource, QuickUnlockStatus } from './quickUnlock';
 import type { GroupOption } from './groups';
+import type { SyncProblem } from './syncProblem';
 
 export interface CredentialPromptEntry {
   id: string;
@@ -140,13 +141,15 @@ type OkFor = {
   getPasswordHealthReport: Ok<{ report: PasswordHealthReport }>;
   createEntry: Ok<{ entryId: string }>;
   createGroup: Ok<{ groupId: string }>;
-  save: Ok<{ merged?: boolean }>;
+  save: Ok<{ merged?: boolean; syncProblem?: SyncProblem }>;
   openRemote: Ok<{ merged?: boolean }>;
   generatePassword: Ok<{ password: string }>;
   listRemoteFiles: Ok<{ files: RemoteFile[] }>;
   listRemoteKeyFiles: Ok<{ files: RemoteFile[] }>;
   readRemoteFile: Ok<{ bytes: number[] }>;
-  getSyncStatus: Ok<{ source: DbSource['kind'] | null; provider?: 'dropbox' | 'gdrive'; pendingUpload: boolean; online: boolean; lastSyncedAt?: number; needsReconnect?: boolean }>;
+  getSyncStatus: Ok<{ source: DbSource['kind'] | null; provider?: 'dropbox' | 'gdrive'; pendingUpload: boolean; online: boolean; lastSyncedAt?: number;
+    /** The cloud copy needs attention: `true` = sign in again; otherwise why retrying cannot upload. */
+    needsReconnect?: boolean | SyncProblem }>;
 };
 // Compile-time exhaustiveness: every Request type must appear in OkFor.
 type _AssertExhaustive = Request['type'] extends keyof OkFor ? true : never;
