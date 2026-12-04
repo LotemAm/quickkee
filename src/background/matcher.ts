@@ -21,16 +21,40 @@ function registrable(host: string): string | null {
 }
 
 export function siteKey(url: string): string | null { return parseHost(url); }
-export function urlMatches(entryUrl: string, pageUrl: string): boolean {
-  const e = parseHost(entryUrl); const p = parseHost(pageUrl);
-  if (!e || !p) return false;
-  const re = registrable(e); const rp = registrable(p);
+
+export interface EntryUrlKey { host: string; registrable: string | null; scheme: string | null }
+export interface PageUrlKey { host: string; registrable: string | null; scheme: string; loopbackOrSingleLabel: boolean }
+
+/** Pure function of the string, so safe to memoize. null when the value has no usable host. */
+export function parseEntryUrl(entryUrl: string): EntryUrlKey | null {
+  const host = parseHost(entryUrl);
+  if (!host) return null;
+  return { host, registrable: registrable(host), scheme: parseScheme(entryUrl) };
+}
+
+/** Like parseEntryUrl, for the page side: a page without a scheme counts as https. */
+export function parsePageUrl(pageUrl: string): PageUrlKey | null {
+  const host = parseHost(pageUrl);
+  if (!host) return null;
+  return {
+    host,
+    registrable: registrable(host),
+    scheme: parseScheme(pageUrl) ?? 'https',
+    loopbackOrSingleLabel: isLoopbackOrSingleLabel(host),
+  };
+}
+
+export function keysMatch(e: EntryUrlKey, p: PageUrlKey): boolean {
   // No registrable domain on either side (localhost, IPs, single-label intranet hosts):
   // fall back to exact-host equality.
-  const hostOk = re && rp ? re === rp : p === e;
+  const hostOk = e.registrable && p.registrable ? e.registrable === p.registrable : p.host === e.host;
   if (!hostOk) return false;
-  const pageScheme = parseScheme(pageUrl) ?? 'https';
-  if (pageScheme === 'https') return true;
-  if (pageScheme === 'http') return parseScheme(entryUrl) === 'http' || isLoopbackOrSingleLabel(p);
+  if (p.scheme === 'https') return true;
+  if (p.scheme === 'http') return e.scheme === 'http' || p.loopbackOrSingleLabel;
   return false;
+}
+
+export function urlMatches(entryUrl: string, pageUrl: string): boolean {
+  const e = parseEntryUrl(entryUrl); const p = parsePageUrl(pageUrl);
+  return !!e && !!p && keysMatch(e, p);
 }

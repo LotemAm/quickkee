@@ -1,7 +1,7 @@
 import * as kdbxweb from 'kdbxweb';
 import { registerArgon2 } from './crypto';
 import { registerXmlParser } from './xml';
-import { urlMatches } from './matcher';
+import { parseEntryUrl, parsePageUrl, keysMatch, type EntryUrlKey } from './matcher';
 import type { EntryView, EntryField, TreeNode, EntrySummary, AttachmentMeta } from '../shared/entry';
 import { CARD_FLAG_KEY, OTP_FIELD_KEY } from '../shared/entry';
 import type { TotpImportAssignment } from '../shared/totpImport';
@@ -51,6 +51,8 @@ export class Vault {
   private version = 0;
   /** kdbxweb's save() mutates shared header salts across awaits; never run two at once. */
   private serializeTail: Promise<unknown> = Promise.resolve();
+  /** Memo of the pure URL-string parse. It cannot go stale: entry URLs are re-read on every lookup. */
+  private urlKeys = new Map<string, EntryUrlKey | null>();
   dirty = false;
 
   /** Create encrypted bytes without changing the currently open vault. */
@@ -93,6 +95,7 @@ export class Vault {
     // A lock or another successful open owns the lifecycle now.
     if (generation !== this.generation) throw new Error('staleSession');
     this.db = db;
+    this.urlKeys.clear(); // holds hostnames from the previous database
     this.creds = creds;
     this.dirty = false;
     return ++this.generation;
@@ -132,6 +135,7 @@ export class Vault {
     if (state.busy) throw new Error('busyPreparedOpen');
     if (this.generation !== state.generation || this.version !== state.version) throw new Error('staleSession');
     this.db = state.candidate.db;
+    this.urlKeys.clear();
     this.creds = state.candidate.creds;
     this.dirty = state.candidate.dirty;
     ++this.version;
@@ -141,7 +145,7 @@ export class Vault {
   }
 
   isOpen() { return this.db !== null; }
-  lock() { ++this.generation; this.db = null; this.creds = null; this.dirty = false; }
+  lock() { ++this.generation; this.db = null; this.creds = null; this.dirty = false; this.urlKeys.clear(); }
 
   private get root() { if (!this.db) throw new Error('locked'); return this.db.getDefaultGroup(); }
 
@@ -291,17 +295,39 @@ export class Vault {
     e.times.update(); this.markMutation();
   }
 
+  private entryUrlKey(url: string): EntryUrlKey | null {
+    let key = this.urlKeys.get(url);
+    if (key === undefined) {
+      key = parseEntryUrl(url);
+      if (this.urlKeys.size >= 10_000) this.urlKeys.clear();
+      this.urlKeys.set(url, key);
+    }
+    return key;
+  }
+
+  /** urlMatches for one page: the page URL is parsed once, entry URLs once per distinct string. */
+  private matcherFor(pageUrl: string): (entryUrl: string) => boolean {
+    const page = parsePageUrl(pageUrl);
+    return entryUrl => {
+      if (!page) return false;
+      const key = this.entryUrlKey(entryUrl);
+      return !!key && keysMatch(key, page);
+    };
+  }
+
   entriesForUrl(pageUrl: string): EntryView[] {
     const out: EntryView[] = [];
+    const matches = this.matcherFor(pageUrl);
     for (const g of this.allGroups(this.root)) for (const e of g.entries)
-      if (urlMatches(str(e.fields.get('URL')), pageUrl)) out.push(this.toView(e));
+      if (matches(str(e.fields.get('URL')))) out.push(this.toView(e));
     return out;
   }
 
   entrySummariesForUrl(pageUrl: string): EntrySummary[] {
     const out: EntrySummary[] = [];
+    const matches = this.matcherFor(pageUrl);
     for (const g of this.allGroups(this.root)) for (const e of g.entries)
-      if (urlMatches(str(e.fields.get('URL')), pageUrl)) out.push(this.toSummary(e));
+      if (matches(str(e.fields.get('URL')))) out.push(this.toSummary(e));
     return out;
   }
 
@@ -311,8 +337,9 @@ export class Vault {
   // still restricted to that site, same as a regular login entry.
   cardSummariesForUrl(pageUrl: string): EntrySummary[] {
     const out: EntrySummary[] = [];
+    const matches = this.matcherFor(pageUrl);
     for (const g of this.allGroups(this.root)) for (const e of g.entries) {
-      if (str(e.fields.get(CARD_FLAG_KEY)) === '1' && this.availableForPage(e, pageUrl)) out.push(this.toSummary(e));
+      if (str(e.fields.get(CARD_FLAG_KEY)) === '1' && this.availableForPage(e, matches)) out.push(this.toSummary(e));
     }
     return out;
   }
@@ -320,19 +347,20 @@ export class Vault {
   /** Whether a page at `pageUrl` may receive this entry: its URL matches, or it is a URL-less card. */
   entryAvailableForPage(id: string, pageUrl: string): boolean {
     const e = this.findEntry(id); if (!e) return false;
-    return this.availableForPage(e, pageUrl);
+    return this.availableForPage(e, this.matcherFor(pageUrl));
   }
 
-  private availableForPage(e: kdbxweb.KdbxEntry, pageUrl: string): boolean {
+  private availableForPage(e: kdbxweb.KdbxEntry, matches: (entryUrl: string) => boolean): boolean {
     const url = str(e.fields.get('URL'));
     if (!url) return str(e.fields.get(CARD_FLAG_KEY)) === '1';
-    return urlMatches(url, pageUrl);
+    return matches(url);
   }
 
   countForUrl(pageUrl: string): number {
     let n = 0;
+    const matches = this.matcherFor(pageUrl);
     for (const g of this.allGroups(this.root)) for (const e of g.entries)
-      if (urlMatches(str(e.fields.get('URL')), pageUrl)) n++;
+      if (matches(str(e.fields.get('URL')))) n++;
     return n;
   }
 
