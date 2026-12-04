@@ -99,7 +99,10 @@ describe('device quick unlock UI', () => {
   test('offers database creation from the locked screen', async () => {
     render(<UnlockScreen onUnlocked={vi.fn()} />);
     fireEvent.click(await screen.findByRole('button', { name: 'Create a new database' }));
-    expect(screen.getByRole('heading', { name: 'New database' })).toBeVisible();
+    // The unlock form stays until the create form can replace it in the same frame.
+    expect(screen.getByRole('button', { name: 'Unlock' })).toBeVisible();
+    expect(await screen.findByRole('heading', { name: 'New database' })).toBeVisible();
+    expect(screen.queryByRole('button', { name: 'Unlock' })).not.toBeInTheDocument();
     expect(screen.getByText('Save database to')).toBeVisible();
   });
 

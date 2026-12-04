@@ -5,7 +5,7 @@ import { pickAndStoreDb, pickKeyFile, readStoredKeyBytes } from './pickFile';
 import { loadHandle, ensurePermission, loadKeyHandle, clearKeyHandle, loadLastCloud, saveLastCloud, clearLastCloud } from '../background/fileHandle';
 import { CloudConnect } from './CloudConnect';
 import { IconTooltipButton } from './IconTooltipButton';
-import { CreateDatabase } from './CreateDatabase';
+import { lazyComponent } from './lazyComponent';
 import type { RemoteFile } from '../background/sources/cloudProvider';
 import {
   createDeviceCredential,
@@ -49,6 +49,10 @@ function quickUnlockError(code: string): string {
   } as Record<string, string>)[code] ?? 'Quick unlock failed. Unlock manually or try again.';
 }
 
+// First-run only, so it loads on demand (the Welcome page imports it statically).
+const CreateDatabaseView = lazyComponent(() => import('./CreateDatabase'), 'CreateDatabase');
+const preloadCreateDatabase = () => { void CreateDatabaseView.preload(); };
+
 export function UnlockScreen({ onUnlocked }: { onUnlocked: (notice?: string) => void }) {
   const [src, setSrc] = useState<'local' | 'dropbox' | 'gdrive'>('local');
   const [picked, setPicked] = useState<RemoteFile | null>(null);
@@ -67,6 +71,7 @@ export function UnlockScreen({ onUnlocked }: { onUnlocked: (notice?: string) => 
   const [quickBusy, setQuickBusy] = useState(false);
   const [quickErr, setQuickErr] = useState('');
   const [creatingDatabase, setCreatingDatabase] = useState(false);
+  const CreateDatabase = CreateDatabaseView.useComponent();
   useEffect(() => { void loadHandle().then(h => setDbName(h?.name ?? null)); }, []);
   // Auto-select the last loaded cloud database, if any.
   useEffect(() => {
@@ -199,7 +204,7 @@ export function UnlockScreen({ onUnlocked }: { onUnlocked: (notice?: string) => 
     finally { output?.fill(0); setQuickBusy(false); }
   }
 
-  if (creatingDatabase) {
+  if (creatingDatabase && CreateDatabase) {
     return <CreateDatabase onCancel={() => setCreatingDatabase(false)} onCreated={() => onUnlocked()} />;
   }
 
@@ -314,7 +319,8 @@ export function UnlockScreen({ onUnlocked }: { onUnlocked: (notice?: string) => 
             </IconTooltipButton>
           )}
         </div>
-        <button type="button" className="link-btn mx-auto block" onClick={() => setCreatingDatabase(true)}>
+        <button type="button" className="link-btn mx-auto block" onPointerEnter={preloadCreateDatabase} onFocus={preloadCreateDatabase}
+          onClick={() => void CreateDatabaseView.preload().then(ok => { if (ok) setCreatingDatabase(true); })}>
           Create a new database
         </button>
       </div>
