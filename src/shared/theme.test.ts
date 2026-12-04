@@ -1,4 +1,4 @@
-import { applyTheme } from './theme';
+import { applyTheme, THEME_CACHE_KEY } from './theme';
 
 function mockMatchMedia(matchesDark: boolean) {
   window.matchMedia = (query: string) => ({
@@ -15,7 +15,12 @@ function mockMatchMedia(matchesDark: boolean) {
 
 beforeEach(() => {
   document.documentElement.classList.remove('dark');
+  localStorage.clear();
   mockMatchMedia(false);
+});
+
+afterEach(() => {
+  vi.restoreAllMocks();
 });
 
 test('explicit dark adds the dark class', () => {
@@ -40,4 +45,15 @@ test('system follows OS preference (light)', () => {
   document.documentElement.classList.add('dark');
   applyTheme('system');
   expect(document.documentElement.classList.contains('dark')).toBe(false);
+});
+
+test.each(['dark', 'light', 'system'] as const)('applyTheme(%s) caches the mode for the boot script', mode => {
+  applyTheme(mode);
+  expect(localStorage.getItem(THEME_CACHE_KEY)).toBe(mode);
+});
+
+test('applyTheme still applies the class when localStorage throws', () => {
+  vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new Error('blocked'); });
+  applyTheme('dark');
+  expect(document.documentElement.classList.contains('dark')).toBe(true);
 });

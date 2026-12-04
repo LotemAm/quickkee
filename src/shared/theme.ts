@@ -1,5 +1,12 @@
 export type ThemeMode = 'system' | 'light' | 'dark';
 
+/** Synchronous mirror of settings.theme, read by public/theme-boot.js before first paint. */
+export const THEME_CACHE_KEY = 'qk-theme';
+
+export function cacheTheme(theme: ThemeMode): void {
+  try { localStorage.setItem(THEME_CACHE_KEY, theme); } catch { /* no localStorage (worker) or storage blocked */ }
+}
+
 let mql: MediaQueryList | null = null;
 let mqlHandler: ((e: MediaQueryListEvent) => void) | null = null;
 
@@ -20,6 +27,7 @@ function clearSystemListener(): void {
 }
 
 export function applyTheme(theme: ThemeMode): void {
+  cacheTheme(theme);
   clearSystemListener();
   if (theme === 'system') {
     setDark(prefersDark());
