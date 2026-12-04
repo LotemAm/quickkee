@@ -165,7 +165,10 @@ test('a late scan does not request entries/tree or remount its secret dialog', a
   render(<Popup />); transition(false);
   await screen.findByText('Private login');
   fireEvent.click(screen.getByRole('button', { name: 'Add entry' }));
-  fireEvent.click(await screen.findByRole('button', { name: 'Scan page QR' }));
+  // Until the form hydrates, its scan button sits in a placeholder that is then replaced: click the hydrated one.
+  await waitFor(() => expect(screen.getByLabelText('TOTP setup key or URI')).toBeEnabled());
+  fireEvent.click(screen.getByRole('button', { name: 'Scan page QR' }));
+  expect(mocks.scan).toHaveBeenCalledOnce();
   const before = mocks.send.mock.calls.length;
   transition(true, 2);
   await act(async () => { late.resolve(scanned); });
@@ -179,7 +182,9 @@ test('lock during scanned-TOTP mutation cancels the helper save and parent refre
   render(<Popup />); transition(false);
   await screen.findByText('Private login');
   fireEvent.click(screen.getByRole('button', { name: 'Add entry' }));
-  fireEvent.click(await screen.findByRole('button', { name: 'Scan page QR' }));
+  // Until the form hydrates, its scan button sits in a placeholder that is then replaced: click the hydrated one.
+  await waitFor(() => expect(screen.getByLabelText('TOTP setup key or URI')).toBeEnabled());
+  fireEvent.click(screen.getByRole('button', { name: 'Scan page QR' }));
   await screen.findByLabelText('Scanned secret');
   fireEvent.click(screen.getByRole('button', { name: 'Confirm scanned' }));
   await waitFor(() => expect(mocks.send.mock.calls.some(([request]) => request.type === 'updateEntry')).toBe(true));
