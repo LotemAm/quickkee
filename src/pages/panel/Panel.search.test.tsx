@@ -116,6 +116,7 @@ test('the search index is built once per tree, not once per render', async () =>
   search('special 0002');
   expect(buildSearchIndex).toHaveBeenCalledTimes(1);
 
-  fireEvent.click(screen.getByText('Change Special-2'));
+  // The editor loads on demand (plan 035), so wait for it.
+  fireEvent.click(await screen.findByText('Change Special-2'));
   await vi.waitFor(() => expect(buildSearchIndex).toHaveBeenCalledTimes(2));
 });
