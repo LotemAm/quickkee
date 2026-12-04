@@ -26,7 +26,9 @@ export const baseManifest = {
 
 export const baseBuildOptions: BuildOptions = {
   sourcemap: isDev,
-  emptyOutDir: !isDev
+  emptyOutDir: !isDev,
+  // Chrome (>=88) supports <link rel=modulepreload> natively; the polyfill is a dead 0.7 kB file in every page.
+  modulePreload: { polyfill: false },
 }
 
 export default defineConfig({
