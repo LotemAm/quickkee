@@ -1,5 +1,6 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import type { TreeNode } from '../../shared/entry';
+import { SYNC_PROBLEM_TEXT } from '../../shared/syncProblem';
 
 const mocks = vi.hoisted(() => ({
   sendToSW: vi.fn(),
@@ -83,4 +84,26 @@ test('shows the last successful save time in the Saved button tooltip', async ()
 
   await waitFor(() => expect(saveButton.getAttribute('title')).toBe('Last saved: local date and time'));
   toLocaleString.mockRestore();
+});
+
+test('a save that cannot reach the cloud file says it is only on this device, for 6 seconds', async () => {
+  mocks.dirty = true;
+  mocks.sendToSW.mockImplementation((request: { type: string }) => {
+    if (request.type === 'getTree') return Promise.resolve({ ok: true, tree });
+    if (request.type === 'save') return Promise.resolve({ ok: true, syncProblem: 'remoteMissing' });
+    return Promise.resolve({ ok: true });
+  });
+  render(<Panel />);
+  const saveButton = await screen.findByRole('button', { name: 'Save *' });
+  vi.useFakeTimers();
+  try {
+    await act(async () => { fireEvent.click(saveButton); });
+    expect(saveButton.textContent).toContain('Saved on this device only');
+    expect(saveButton.getAttribute('title')).toBe(SYNC_PROBLEM_TEXT.remoteMissing);
+    act(() => { vi.advanceTimersByTime(5_999); });
+    expect(saveButton.textContent).toContain('Saved on this device only');
+    act(() => { vi.advanceTimersByTime(1); });
+    expect(saveButton.textContent).not.toContain('on this device');
+    expect(saveButton.getAttribute('title')).toMatch(/^Last saved: /);
+  } finally { vi.useRealTimers(); }
 });

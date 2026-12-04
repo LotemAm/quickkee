@@ -8,6 +8,7 @@ import { useVaultActivity } from '../../shared/useVaultActivity';
 import { UnlockScreen } from '../../shared/UnlockScreen';
 import { StatusPending } from '../../shared/StatusPending';
 import { sendToSW } from '../../shared/messages';
+import { SYNC_PROBLEM_TEXT, type SyncProblem } from '../../shared/syncProblem';
 import { lockVault } from '../../shared/lockVault';
 import { loadSettings } from '../../shared/settings';
 import { applyTheme } from '../../shared/theme';
@@ -169,6 +170,7 @@ function UnlockedPanel({ dirty, refresh, unlockNotice }: {
   const [creatingEntry, setCreatingEntry] = useState(false);
   const [clearSecs, setClearSecs] = useState(30); const [saved, setSaved] = useState('');
   const [lastSavedAt, setLastSavedAt] = useState<Date | null>(null);
+  const [saveProblem, setSaveProblem] = useState<SyncProblem | null>(null);
   const [saving, setSaving] = useState(false);
   const [pwgen, setPwgen] = useState<PwGenOpts>(DEFAULT_PWGEN);
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
@@ -255,11 +257,13 @@ function UnlockedPanel({ dirty, refresh, unlockNotice }: {
     setSaving(true);
     const r = await sendToSW({ type: 'save' });
     if (!isAlive()) return;
-    setSaved(r.ok ? 'Saved' : 'Save failed');
+    const problem = r.ok ? r.syncProblem ?? null : null;
+    setSaved(!r.ok ? 'Save failed' : problem ? 'Saved on this device only' : 'Saved');
+    setSaveProblem(problem);
     if (r.ok) setLastSavedAt(new Date());
     void refresh(); setSaving(false);
     if (savedTimer.current !== null) clearTimeout(savedTimer.current);
-    savedTimer.current = setTimeout(() => setSaved(''), 2000);
+    savedTimer.current = setTimeout(() => { setSaved(''); setSaveProblem(null); }, problem ? 6000 : 2000);
   }
 
   async function openHealthEntry(entryId: string): Promise<boolean> {
@@ -355,7 +359,8 @@ function UnlockedPanel({ dirty, refresh, unlockNotice }: {
             aria-label="Google Authenticator QR images"
             onChange={event => void readTotpExport(event.target.files)} />
           <button className="btn-primary btn-xs" disabled={!dirty || saving} onClick={save}
-            title={lastSavedAt ? `Last saved: ${lastSavedAt.toLocaleString()}` : undefined}>
+            title={saveProblem ? SYNC_PROBLEM_TEXT[saveProblem]
+              : lastSavedAt ? `Last saved: ${lastSavedAt.toLocaleString()}` : undefined}>
             {saving
               ? <><Loader2 size={13} className="animate-spin" /> Saving</>
               : <><Save size={13} /> {dirty ? 'Save *' : 'Saved'}{saved && ` · ${saved}`}</>}

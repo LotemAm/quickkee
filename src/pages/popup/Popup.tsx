@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Search, Settings, Cloud, CloudOff, RefreshCw, PanelRight, Lock, Plus, X } from 'lucide-react';
+import { Search, Settings, Cloud, CloudOff, RefreshCw, PanelRight, Lock, Plus, X, TriangleAlert } from 'lucide-react';
 import { useStatus } from '../../shared/useStatus';
 import { useSessionLifetime } from '../../shared/useSessionLifetime';
 import { useVaultActivity } from '../../shared/useVaultActivity';
 import { UnlockScreen } from '../../shared/UnlockScreen';
 import { StatusPending } from '../../shared/StatusPending';
 import { sendToSW } from '../../shared/messages';
+import { SYNC_PROBLEM_TEXT, type SyncProblem } from '../../shared/syncProblem';
 import { lockVault } from '../../shared/lockVault';
 import { loadSettings } from '../../shared/settings';
 import { applyTheme } from '../../shared/theme';
@@ -57,7 +58,7 @@ function UnlockedPopup({ dirty, refresh, unlockNotice, sessionKey }: {
   const [q, setQ] = useState(''); const [tab, setTab] = useState<{ id: number; url: string } | null>(null);
   const [rootGroup, setRootGroup] = useState(''); const [clearSecs, setClearSecs] = useState(30);
   const [pwgen, setPwgen] = useState<PwGenOpts>(DEFAULT_PWGEN);
-  const [sync, setSync] = useState<{ source: string | null; pendingUpload: boolean; online: boolean; needsReconnect: boolean } | null>(null);
+  const [sync, setSync] = useState<{ source: string | null; pendingUpload: boolean; online: boolean; needsReconnect: boolean | SyncProblem } | null>(null);
   const [creating, setCreating] = useState(false);
   const [scanning, setScanning] = useState(false);
   const [scanError, setScanError] = useState('');
@@ -145,7 +146,7 @@ function UnlockedPopup({ dirty, refresh, unlockNotice, sessionKey }: {
     // Keep the previous object when nothing changed so an idle poll does not re-render the popup.
     const tick = () => sendToSW({ type: 'getSyncStatus' }).then(r => {
       if (!isAlive() || !r.ok) return;
-      const next = { source: r.source, pendingUpload: r.pendingUpload, online: r.online, needsReconnect: r.needsReconnect === true };
+      const next = { source: r.source, pendingUpload: r.pendingUpload, online: r.online, needsReconnect: r.needsReconnect ?? false };
       setSync(prev => prev && prev.source === next.source && prev.pendingUpload === next.pendingUpload
         && prev.online === next.online && prev.needsReconnect === next.needsReconnect ? prev : next);
     }).catch(() => { /* Worker restarting; the next tick retries. */ });
@@ -222,12 +223,17 @@ function UnlockedPopup({ dirty, refresh, unlockNotice, sessionKey }: {
     description: isScannablePageUrl(tab?.url) ? 'Scan the visible tab locally.' : UNSUPPORTED_PAGE_MESSAGE,
     onClick: () => { void scanPage(); },
   };
+  const syncProblem = typeof sync?.needsReconnect === 'string' ? SYNC_PROBLEM_TEXT[sync.needsReconnect] : null;
   return (
     <div>
       <header className="app-header">
         <span className="app-title"><img src={chrome.runtime.getURL('icon-32.png')} alt="" className="app-logo" width={18} height={18} /> QuickKee</span>
         <div className="flex items-center gap-1">
-          {sync?.source === 'cloud' && (
+          {sync?.source === 'cloud' && (syncProblem ? (
+            <span className="sync-badge text-[var(--danger)]" role="img" title={syncProblem} aria-label={syncProblem}>
+              <TriangleAlert size={15} />
+            </span>
+          ) : (
             <span className="sync-badge" title={
               !sync.online ? 'Offline — changes will sync later'
                 : sync.needsReconnect ? 'Cloud sign-in expired — reconnect in Settings'
@@ -235,7 +241,7 @@ function UnlockedPopup({ dirty, refresh, unlockNotice, sessionKey }: {
             }>
               {!sync.online ? <CloudOff size={15} /> : sync.needsReconnect || sync.pendingUpload ? <RefreshCw size={15} /> : <Cloud size={15} />}
             </span>
-          )}
+          ))}
           <button className="icon-btn" aria-label="Lock database" title="Lock database" onClick={() => {
             const isAlive = captureLifetime();
             void lockVault(dirty).then(() => { if (isAlive()) void refresh(); });
