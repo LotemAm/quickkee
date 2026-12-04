@@ -146,7 +146,7 @@ type OkFor = {
   listRemoteFiles: Ok<{ files: RemoteFile[] }>;
   listRemoteKeyFiles: Ok<{ files: RemoteFile[] }>;
   readRemoteFile: Ok<{ bytes: number[] }>;
-  getSyncStatus: Ok<{ source: DbSource['kind'] | null; provider?: 'dropbox' | 'gdrive'; pendingUpload: boolean; online: boolean; lastSyncedAt?: number }>;
+  getSyncStatus: Ok<{ source: DbSource['kind'] | null; provider?: 'dropbox' | 'gdrive'; pendingUpload: boolean; online: boolean; lastSyncedAt?: number; needsReconnect?: boolean }>;
 };
 // Compile-time exhaustiveness: every Request type must appear in OkFor.
 type _AssertExhaustive = Request['type'] extends keyof OkFor ? true : never;

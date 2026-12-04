@@ -50,6 +50,10 @@ export interface SwContext {
   publishStatus?(): void;
   /** Tell the tab's top frame that a staged credential capture is waiting for its prompt. */
   notifyCredentialPrompt?(tabId: number): void;
+  /** The cloud account behind `source` needs signing in again; background retries stop for it. */
+  markReconnectNeeded?(source: DbSource): void;
+  clearReconnectNeeded?(): void;
+  needsReconnect?(): boolean;
 }
 
 export function depsFor(ctx: SwContext, src: CloudFileSource, mode: ProviderMode = 'interactive'): SyncDeps {
@@ -320,6 +324,8 @@ async function persistVault(ctx: SwContext): Promise<ResponseFor<'save'>> {
   if (currentSource?.kind === 'cloud') {
     try {
       const out = await saveCloud(currentSource, depsFor(ctx, currentSource));
+      if (out.authRequired) ctx.markReconnectNeeded?.(currentSource);
+      else if (!out.pendingUpload) ctx.clearReconnectNeeded?.();
       return out.merged ? { ok: true, merged: true } : { ok: true };
     } catch { return { ok: false, error: 'saveFailed' }; }
   }
@@ -480,10 +486,14 @@ export function makeRouter(ctx: SwContext) {
       }
       case 'connectCloud': {
         // In test mode with a fake provider installed, skip real OAuth.
-        if (import.meta.env.VITE_QK_TEST === '1' && __hasOverride()) return { ok: true };
+        if (import.meta.env.VITE_QK_TEST === '1' && __hasOverride()) {
+          ctx.clearReconnectNeeded?.();
+          return { ok: true };
+        }
         try {
           if (req.provider === 'dropbox') await getAccessToken(DROPBOX_OAUTH);
           else await getGoogleAccessToken({ interactive: true });
+          ctx.clearReconnectNeeded?.();
           return { ok: true };
         } catch { return { ok: false, error: 'authRequired' }; }
       }
@@ -536,6 +546,7 @@ export function makeRouter(ctx: SwContext) {
         return {
           ok: true, source: 'cloud', provider: (currentSource as CloudFileSource).provider,
           pendingUpload: rec?.pendingUpload ?? false, online: ctx.online(), lastSyncedAt: rec?.lastSyncedAt,
+          ...(ctx.needsReconnect?.() ? { needsReconnect: true } : {}),
         };
       }
       case 'disconnectCloud': {

@@ -16,6 +16,7 @@ import { Vault } from '../../background/vault';
 import * as totp from '../../background/totp';
 import { AutoLock } from '../../background/autolock';
 import { makeRouter, depsFor, type SwContext } from './router';
+import { __makeFake, __setProviderOverride } from './cloudRouting';
 import type { DbSource } from '../../shared/dbSource';
 import { CARD_FLAG_KEY, CARDHOLDER_NAME_KEY } from '../../shared/entry';
 import { CredentialCaptureStore } from '../../background/credentialCaptureStore';
@@ -1407,6 +1408,77 @@ describe('getSyncStatus', () => {
     // The cache lookup was keyed off the pre-await (dropbox) source, but the `provider`
     // in the final response must reflect the post-await (gdrive) live state.
     expect(res).toEqual({ ok: true, source: 'cloud', provider: 'gdrive', pendingUpload: true, online: true, lastSyncedAt: 111 });
+  });
+});
+
+describe('cloud reconnect flag', () => {
+  const source: CloudFileSource = { kind: 'cloud', provider: 'dropbox', fileId: 'f1', basedOnRev: 'r1' };
+  const outcome = { basedOnRev: 'r1', merged: false };
+
+  function reconnectCtx() {
+    const made = makeCtx();
+    made.ctx.setCurrentSource(source);
+    made.ctx.markReconnectNeeded = vi.fn();
+    made.ctx.clearReconnectNeeded = vi.fn();
+    return made;
+  }
+
+  test('a user save that needs sign-in marks the current source and still succeeds', async () => {
+    const { ctx, handle_ } = reconnectCtx();
+    vi.mocked(saveCloud).mockResolvedValueOnce({ ...outcome, pendingUpload: true, authRequired: true });
+    expect(await handle_({ type: 'save' })).toEqual({ ok: true });
+    expect(ctx.markReconnectNeeded).toHaveBeenCalledExactlyOnceWith(source);
+    expect(ctx.clearReconnectNeeded).not.toHaveBeenCalled();
+  });
+
+  test.each([
+    [false, 1],
+    [true, 0],
+  ])('a user save with pendingUpload %s clears the flag %i times', async (pendingUpload, clears) => {
+    const { ctx, handle_ } = reconnectCtx();
+    vi.mocked(saveCloud).mockResolvedValueOnce({ ...outcome, pendingUpload });
+    expect(await handle_({ type: 'save' })).toEqual({ ok: true });
+    expect(ctx.markReconnectNeeded).not.toHaveBeenCalled();
+    expect(ctx.clearReconnectNeeded).toHaveBeenCalledTimes(clears);
+  });
+
+  test.each([
+    [200, { ok: true }, 1],
+    [503, { ok: false, error: 'authRequired' }, 0],
+  ])('connectCloud with token status %i clears the flag accordingly', async (status, response, clears) => {
+    const { ctx, handle_ } = reconnectCtx();
+    vi.stubGlobal('chrome', { ...chromeMock, storage: { local: {
+      get: vi.fn(async () => ({ oauth_refresh_dropbox: 'REFRESH' })), set: vi.fn(async () => {}),
+    } } });
+    const fetchSpy = vi.spyOn(globalThis, 'fetch')
+      .mockResolvedValue(new Response(JSON.stringify({ access_token: 'ACCESS' }), { status }));
+    try {
+      expect(await handle_({ type: 'connectCloud', provider: 'dropbox' })).toEqual(response);
+      expect(ctx.clearReconnectNeeded).toHaveBeenCalledTimes(clears);
+    } finally { fetchSpy.mockRestore(); }
+  });
+
+  test('connectCloud through the test provider seam clears the flag', async () => {
+    const { ctx, handle_ } = reconnectCtx();
+    vi.stubEnv('VITE_QK_TEST', '1');
+    try {
+      __setProviderOverride(__makeFake('dropbox'));
+      expect(await handle_({ type: 'connectCloud', provider: 'dropbox' })).toEqual({ ok: true });
+      expect(ctx.clearReconnectNeeded).toHaveBeenCalledOnce();
+    } finally {
+      __setProviderOverride(null);
+      vi.unstubAllEnvs();
+    }
+  });
+
+  test.each([true, false])('getSyncStatus carries needsReconnect only when %s', async needsReconnect => {
+    const { ctx, handle_ } = reconnectCtx();
+    ctx.needsReconnect = () => needsReconnect;
+    vi.mocked(getCache).mockResolvedValue({ bytes: new ArrayBuffer(0), basedOnRev: 'r1', lastSyncedAt: 5, pendingUpload: true });
+    expect(await handle_({ type: 'getSyncStatus' })).toStrictEqual({
+      ok: true, source: 'cloud', provider: 'dropbox', pendingUpload: true, online: true, lastSyncedAt: 5,
+      ...(needsReconnect ? { needsReconnect: true } : {}),
+    });
   });
 });
 

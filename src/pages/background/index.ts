@@ -69,6 +69,10 @@ async function runClipboardClear(): Promise<void> {
 }
 
 let currentSource: DbSource | null = null;
+// Set when a background retry found the cloud account needs signing in again. Compared by
+// identity with currentSource, so locking or opening another vault (a new source object)
+// clears it implicitly; retries stay off until the user reconnects or saves successfully.
+let reconnectSource: DbSource | null = null;
 const onlineNow = () => (typeof navigator !== 'undefined' ? navigator.onLine : true);
 
 // Tracks tabs with an active cert-warning badge so match-count updates don't overwrite them.
@@ -80,7 +84,7 @@ chrome.runtime.onConnect.addListener(vaultStatus.connect);
 
 function doLock(reason?: 'startup') {
   const wasOpen = vault.isOpen();
-  vault.lock(); handle = null; currentSource = null; autolock.disarm();
+  vault.lock(); handle = null; currentSource = null; reconnectSource = null; autolock.disarm();
   vaultStatus.publish(); syncKeepalive();
   // Drafts and captures in storage.session can outlive a worker that died without onSuspend,
   // so always clear them. Icons only change when this worker had a vault open (or on browser
@@ -114,6 +118,9 @@ const ctx: SwContext = {
   persistPendingClipboardHash,
   publishStatus: () => { vaultStatus.publish(); syncKeepalive(); },
   notifyCredentialPrompt,
+  markReconnectNeeded: s => { reconnectSource = s; },
+  clearReconnectNeeded: () => { reconnectSource = null; },
+  needsReconnect: () => reconnectSource !== null && reconnectSource === currentSource,
 };
 
 const handle_ = makeRouter(ctx);
@@ -161,11 +168,14 @@ void chrome.alarms.clear(KEEPALIVE_ALARM);
 async function tryRetry() {
   const source = currentSource;
   const session = vault.lifecycleGeneration;
-  if (source?.kind === 'cloud' && onlineNow()) {
-    try { await retryPending(source, depsFor(ctx, source)); } catch { /* stays pending */ }
-    finally {
-      if (source === currentSource && session === vault.lifecycleGeneration) vaultStatus.publish();
-    }
+  if (source?.kind !== 'cloud' || !onlineNow() || reconnectSource === source) return;
+  try {
+    // 'background': this path must never open a sign-in window or tab.
+    const outcome = await retryPending(source, depsFor(ctx, source, 'background'));
+    if (outcome?.authRequired && source === currentSource && session === vault.lifecycleGeneration) reconnectSource = source;
+  } catch { /* stays pending */ }
+  finally {
+    if (source === currentSource && session === vault.lifecycleGeneration) vaultStatus.publish();
   }
 }
 if (typeof self !== 'undefined' && 'addEventListener' in self) self.addEventListener('online', () => void tryRetry());

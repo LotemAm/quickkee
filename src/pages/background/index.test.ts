@@ -146,6 +146,79 @@ test('closing a warned tab clears the warning and drops the navigation listener'
   expect(webNavigation.onBeforeNavigate.size).toBe(0);
 });
 
+describe('background retry and cloud reconnect', () => {
+  const pending = { basedOnRev: 'rev', merged: false, pendingUpload: true };
+
+  async function openCloudSource() {
+    const worker = await setup();
+    const { depsFor } = await import('./router');
+    const source = { kind: 'cloud' as const, provider: 'dropbox' as const, fileId: 'file', basedOnRev: 'rev' };
+    worker.ctx.setCurrentSource(source);
+    const tick = () => worker.alarms.onAlarm.fire({ name: 'keepalive' });
+    const settle = () => new Promise(resolve => setTimeout(resolve));
+    return { ...worker, depsFor: vi.mocked(depsFor), source, tick, settle };
+  }
+  async function flagged() {
+    const worker = await openCloudSource();
+    state.retry.mockResolvedValue({ ...pending, authRequired: true });
+    worker.tick(); await worker.settle();
+    expect(state.retry).toHaveBeenCalledTimes(1);
+    expect(worker.ctx.needsReconnect!()).toBe(true);
+    return worker;
+  }
+
+  test('the retry always asks for background deps', async () => {
+    const { ctx, source, depsFor, tick, settle } = await openCloudSource();
+    state.retry.mockResolvedValue(null);
+    tick(); await settle();
+    expect(depsFor.mock.calls).toEqual([[ctx, source, 'background']]);
+  });
+
+  test('stops retrying once sign-in is needed, until the flag is cleared', async () => {
+    const { ctx, tick, settle } = await flagged();
+    tick(); await settle();
+    expect(state.retry).toHaveBeenCalledTimes(1);
+    ctx.clearReconnectNeeded!();
+    expect(ctx.needsReconnect!()).toBe(false);
+    tick(); await settle();
+    expect(state.retry).toHaveBeenCalledTimes(2);
+  });
+
+  test('locking resets the flag', async () => {
+    const { ctx, source, tick, settle } = await flagged();
+    ctx.doLock();
+    expect(ctx.needsReconnect!()).toBe(false);
+    ctx.setCurrentSource(source);
+    tick(); await settle();
+    expect(state.retry).toHaveBeenCalledTimes(2);
+  });
+
+  test('a newly opened source object is retried', async () => {
+    const { ctx, source, tick, settle } = await flagged();
+    ctx.setCurrentSource({ ...source });
+    expect(ctx.needsReconnect!()).toBe(false);
+    tick(); await settle();
+    expect(state.retry).toHaveBeenCalledTimes(2);
+  });
+
+  test('a flag raised by a user save suppresses retries', async () => {
+    const { ctx, source, tick, settle } = await openCloudSource();
+    ctx.markReconnectNeeded!(source);
+    tick(); await settle();
+    expect(state.retry).not.toHaveBeenCalled();
+    expect(ctx.needsReconnect!()).toBe(true);
+  });
+
+  test('a plain pending outcome does not set the flag', async () => {
+    const { ctx, tick, settle } = await openCloudSource();
+    state.retry.mockResolvedValue(pending);
+    tick(); await settle();
+    tick(); await settle();
+    expect(state.retry).toHaveBeenCalledTimes(2);
+    expect(ctx.needsReconnect!()).toBe(false);
+  });
+});
+
 describe('credential prompt push on page load', () => {
   async function loadPage(has: boolean, open = true) {
     const { ctx } = await setup();
