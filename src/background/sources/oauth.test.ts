@@ -1,4 +1,4 @@
-import { generateVerifier, challengeFromVerifier, buildAuthUrl, generateState, parseAuthRedirect, DROPBOX_OAUTH } from './oauth';
+import { generateVerifier, challengeFromVerifier, buildAuthUrl, generateState, parseAuthRedirect, DROPBOX_OAUTH, getAccessToken, AuthRevokedError } from './oauth';
 
 const B64URL = /^[A-Za-z0-9\-_]+$/;
 
@@ -55,4 +55,58 @@ test('parseAuthRedirect throws authRequired when code is missing', () => {
   expect(() => parseAuthRedirect('https://ext.chromiumapp.org/?state=teststate', 'teststate')).toThrow(
     'authRequired',
   );
+});
+
+describe('getAccessToken interactivity', () => {
+  let launchWebAuthFlow: ReturnType<typeof vi.fn>;
+
+  function stub(refreshToken: string | null, response?: Response) {
+    launchWebAuthFlow = vi.fn().mockRejectedValue(new Error('flowCancelled'));
+    vi.stubGlobal('chrome', {
+      storage: { local: {
+        get: vi.fn(async () => (refreshToken ? { oauth_refresh_dropbox: refreshToken } : {})),
+        set: vi.fn(async () => {}),
+      } },
+      identity: { launchWebAuthFlow, getRedirectURL: () => 'https://ext.chromiumapp.org/' },
+    });
+    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+    if (response) fetchSpy.mockResolvedValue(response);
+    else fetchSpy.mockRejectedValue(new Error('unexpected fetch'));
+  }
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+
+  test('non-interactive: a rejected refresh token throws instead of opening a window', async () => {
+    stub('REFRESH', new Response('{}', { status: 400 }));
+    const failure = getAccessToken(DROPBOX_OAUTH, { interactive: false });
+    await expect(failure).rejects.toBeInstanceOf(AuthRevokedError);
+    await expect(failure).rejects.toThrow('authRequired');
+    expect(launchWebAuthFlow).not.toHaveBeenCalled();
+  });
+
+  test('non-interactive: no stored refresh token throws instead of opening a window', async () => {
+    stub(null);
+    await expect(getAccessToken(DROPBOX_OAUTH, { interactive: false })).rejects.toBeInstanceOf(AuthRevokedError);
+    expect(launchWebAuthFlow).not.toHaveBeenCalled();
+  });
+
+  test('non-interactive: a transient refresh failure stays transient', async () => {
+    stub('REFRESH', new Response('{}', { status: 503 }));
+    await expect(getAccessToken(DROPBOX_OAUTH, { interactive: false })).rejects.toThrow('refreshTransient');
+    expect(launchWebAuthFlow).not.toHaveBeenCalled();
+  });
+
+  test('default: a rejected refresh token still starts the interactive flow', async () => {
+    stub('REFRESH', new Response('{}', { status: 400 }));
+    await expect(getAccessToken(DROPBOX_OAUTH)).rejects.toThrow('flowCancelled');
+    expect(launchWebAuthFlow).toHaveBeenCalledWith(expect.objectContaining({ interactive: true }));
+  });
+
+  test('non-interactive: a successful refresh returns the token', async () => {
+    stub('REFRESH', new Response(JSON.stringify({ access_token: 'ACCESS' }), { status: 200 }));
+    await expect(getAccessToken(DROPBOX_OAUTH, { interactive: false })).resolves.toBe('ACCESS');
+  });
 });

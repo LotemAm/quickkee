@@ -2,6 +2,11 @@ export interface RemoteFile { fileId: string; name: string; rev: string }
 
 export type UploadResult = { ok: true; rev: string } | { ok: false; conflict: true };
 
+/** The shared error code for "the user must sign in again" (oauth.ts, googleOAuth.ts, router). */
+export function isAuthRequiredError(e: unknown): boolean {
+  return e instanceof Error && e.message === 'authRequired';
+}
+
 export interface CloudProvider {
   readonly id: 'dropbox' | 'gdrive';
   /** Run PKCE OAuth via launchWebAuthFlow; throws on denial/failure. */

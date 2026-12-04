@@ -1,6 +1,7 @@
 import {
   GOOGLE_HOSTED_CALLBACK_URL,
   buildHostedGoogleAuthUrl,
+  getGoogleAccessToken,
   handleHostedGoogleOAuthMessage,
   shouldUseHostedGoogleOAuth,
   validateHostedGoogleCallback,
@@ -127,4 +128,36 @@ test('an unrelated sender cannot consume the pending hosted state', async () => 
   expect(response).toEqual({ ok: false, close: false, error: 'authRequired' });
   expect(session.gdriveHostedOAuthPending).toBe(pending);
   vi.unstubAllGlobals();
+});
+
+describe('background Google token (hosted mode)', () => {
+  function stubHosted(session: Record<string, unknown>) {
+    const create = vi.fn();
+    vi.stubGlobal('chrome', {
+      identity: { getRedirectURL: () => 'https://elsewhere.test/' },
+      runtime: { id: EXTENSION_ID },
+      storage: { session: {
+        get: vi.fn(async (key: string) => ({ [key]: session[key] })),
+        set: vi.fn(async (values: Record<string, unknown>) => { Object.assign(session, values); }),
+        remove: vi.fn(async (key: string) => { delete session[key]; }),
+      } },
+      tabs: { create },
+    });
+    return create;
+  }
+
+  afterEach(() => { vi.unstubAllGlobals(); });
+
+  test('without a stored token it rejects and never creates a tab', async () => {
+    const create = stubHosted({});
+    await expect(getGoogleAccessToken({ background: true })).rejects.toThrow('authRequired');
+    await expect(getGoogleAccessToken({ background: true, interactive: true })).rejects.toThrow('authRequired');
+    expect(create).not.toHaveBeenCalled();
+  });
+
+  test('returns an unexpired stored token', async () => {
+    const create = stubHosted({ gdriveHostedOAuthToken: { accessToken: 'tok', expiresAt: Date.now() + 3_600_000 } });
+    await expect(getGoogleAccessToken({ background: true })).resolves.toBe('tok');
+    expect(create).not.toHaveBeenCalled();
+  });
 });

@@ -134,8 +134,12 @@ async function runInteractiveFlow(cfg: ProviderOAuthConfig): Promise<string> {
   return tok.access_token;
 }
 
-/** Get a usable access token: refresh silently if possible, else run the flow. */
-export async function getAccessToken(cfg: ProviderOAuthConfig): Promise<string> {
+/**
+ * Get a usable access token: refresh silently if possible, else run the flow.
+ * `interactive: false` is for callers with nobody at the keyboard: where the flow
+ * would run, they get `AuthRevokedError('authRequired')` instead of a sign-in window.
+ */
+export async function getAccessToken(cfg: ProviderOAuthConfig, options: { interactive?: boolean } = {}): Promise<string> {
   const refresh = await getRefreshToken(cfg.provider);
   if (refresh) {
     try {
@@ -148,5 +152,6 @@ export async function getAccessToken(cfg: ProviderOAuthConfig): Promise<string> 
       if (!(e instanceof AuthRevokedError)) throw e;
     }
   }
+  if (options.interactive === false) throw new AuthRevokedError('authRequired');
   return runInteractiveFlow(cfg);
 }

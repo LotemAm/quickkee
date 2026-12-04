@@ -188,14 +188,17 @@ function startHostedFlow(interactive: boolean): Promise<string> {
   });
 }
 
-export async function getGoogleAccessToken(options: { interactive?: boolean } = {}): Promise<string> {
-  const interactive = options.interactive ?? false;
+/** `background: true` never creates a tab or window, whatever `interactive` says. */
+export async function getGoogleAccessToken(options: { interactive?: boolean; background?: boolean } = {}): Promise<string> {
+  const interactive = !options.background && (options.interactive ?? false);
   const redirectUrl = chrome.identity.getRedirectURL();
   const useHosted = shouldUseHostedGoogleOAuth(redirectUrl, chrome.runtime.id, await browserIsBrave());
   if (!useHosted) return getNativeGoogleToken(interactive);
 
   const stored = await getStoredHostedToken();
   if (stored) return stored;
+  // Even the "silent" hosted flow opens a tab, so background callers stop here.
+  if (options.background) throw new Error('authRequired');
   if (!hostedFlowPromise) {
     hostedFlowPromise = startHostedFlow(interactive).finally(() => { hostedFlowPromise = null; });
   }
