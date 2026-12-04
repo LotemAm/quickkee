@@ -1,0 +1,121 @@
+import { fireEvent, render, screen } from '@testing-library/react';
+import type { EntrySummary, TreeNode } from '../../shared/entry';
+import { buildSearchIndex } from '../../shared/entrySearch';
+
+const mocks = vi.hoisted(() => ({ sendToSW: vi.fn(), refresh: vi.fn() }));
+
+vi.mock('../../shared/useStatus', () => ({
+  useStatus: () => ({ locked: false, known: true, sessionKey: 'fixture:1', dirty: false, refresh: mocks.refresh }),
+}));
+vi.mock('../../shared/messages', () => ({ sendToSW: mocks.sendToSW }));
+vi.mock('../../shared/settings', () => ({
+  loadSettings: vi.fn().mockResolvedValue({
+    clipboardClearSeconds: 30,
+    pwgen: { length: 20, lower: true, upper: true, digits: true, symbols: true },
+    theme: 'system',
+  }),
+}));
+vi.mock('../../shared/theme', () => ({ applyTheme: vi.fn() }));
+vi.mock('../../shared/openEntry', () => ({
+  consumeOpenEntry: vi.fn().mockResolvedValue(null),
+  watchOpenEntry: vi.fn().mockReturnValue(() => {}),
+}));
+vi.mock('../../shared/entrySearch', async importOriginal => {
+  const original = await importOriginal<typeof import('../../shared/entrySearch')>();
+  return { ...original, buildSearchIndex: vi.fn(original.buildSearchIndex) };
+});
+vi.mock('./PasswordHealthCenter', () => ({ PasswordHealthCenter: () => null }));
+vi.mock('./EntryEditor', () => ({
+  EntryEditor: ({ entryId, onChanged }: { entryId: string | null; onChanged: () => void }) => (
+    <button onClick={() => onChanged()}>Change {entryId}</button>
+  ),
+}));
+vi.mock('./PanelActionsMenu', () => ({ PanelActionsMenu: () => null }));
+vi.mock('./TotpImportDialog', () => ({ TotpImportDialog: () => null }));
+
+import { Panel } from './Panel';
+
+function entries(prefix: string, count: number): EntrySummary[] {
+  return Array.from({ length: count }, (_, i) => ({
+    id: `${prefix}-${i + 1}`, title: `${prefix} ${String(i + 1).padStart(4, '0')}`, username: '', url: '',
+    expired: false, isCard: false, hasTotp: false, totpPeriod: null, hasAttachments: false,
+  }));
+}
+
+const tree: TreeNode = {
+  groupId: 'root', name: 'Root', entries: [...entries('Entry', 450), ...entries('Special', 3)],
+  children: [{ groupId: 'bulk', name: 'Bulk', children: [], entries: entries('Bulk', 450) }],
+};
+
+const rows = () => screen.queryAllByText(/^(Entry|Special|Bulk) \d{4}$/);
+const showMore = () => screen.queryByText(/^Show more \(\d+ hidden\)$/);
+const search = (value: string) =>
+  fireEvent.change(screen.getByPlaceholderText('Search all entries…'), { target: { value } });
+
+async function renderPanel() {
+  render(<Panel />);
+  await screen.findByText('Entry 0001');
+}
+
+beforeEach(() => {
+  vi.mocked(buildSearchIndex).mockClear();
+  mocks.sendToSW.mockReset();
+  mocks.sendToSW.mockImplementation((request: { type: string }) => {
+    if (request.type === 'getTree') return Promise.resolve({ ok: true, tree: structuredClone(tree) });
+    return Promise.resolve({ ok: true });
+  });
+  vi.stubGlobal('chrome', { runtime: { getURL: (path: string) => path } });
+});
+
+afterEach(() => vi.unstubAllGlobals());
+
+test('search results are paged, and a new query starts again from the first page', async () => {
+  await renderPanel();
+
+  search('entry');
+  expect(rows()).toHaveLength(200);
+  fireEvent.click(screen.getByText('Show more (250 hidden)'));
+  expect(rows()).toHaveLength(400);
+  expect(showMore()?.textContent).toBe('Show more (50 hidden)');
+
+  search('entry 0');
+  expect(rows()).toHaveLength(200);
+  expect(showMore()?.textContent).toBe('Show more (250 hidden)');
+});
+
+test('a short result list has no Show more button', async () => {
+  await renderPanel();
+
+  search('special');
+
+  expect(rows().map(row => row.textContent)).toEqual(['Special 0001', 'Special 0002', 'Special 0003']);
+  expect(showMore()).toBeNull();
+});
+
+test('a large group is paged, and picking another group starts from the first page', async () => {
+  await renderPanel();
+  expect(rows()).toHaveLength(200);
+  fireEvent.click(screen.getByText('Show more (253 hidden)'));
+  expect(rows()).toHaveLength(400);
+
+  fireEvent.click(screen.getByRole('button', { name: 'Bulk' }));
+
+  expect(rows()).toHaveLength(200);
+  expect(screen.getByText('Bulk 0001')).toBeTruthy();
+  expect(showMore()?.textContent).toBe('Show more (250 hidden)');
+});
+
+test('the search index is built once per tree, not once per render', async () => {
+  await renderPanel();
+
+  search('special');
+  fireEvent.click(screen.getByText('Special 0001'));
+  fireEvent.click(screen.getByText('Special 0002'));
+  fireEvent.click(screen.getByLabelText('Collapse'));
+  fireEvent.click(screen.getByLabelText('Expand'));
+  search('special 0002');
+  expect(buildSearchIndex).toHaveBeenCalledTimes(1);
+
+  fireEvent.click(screen.getByText('Change Special-2'));
+  await vi.waitFor(() => expect(buildSearchIndex).toHaveBeenCalledTimes(2));
+});

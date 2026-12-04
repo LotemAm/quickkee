@@ -11,7 +11,8 @@ import { lockVault } from '../../shared/lockVault';
 import { loadSettings } from '../../shared/settings';
 import { applyTheme } from '../../shared/theme';
 import { DEFAULT_PWGEN, type PwGenOpts } from '../../shared/pwgen';
-import type { EntrySummary, EntryView, TreeNode } from '../../shared/entry';
+import { buildSearchIndex, searchEntries } from '../../shared/entrySearch';
+import type { EntryView, TreeNode } from '../../shared/entry';
 import { EntryCard } from './EntryCard';
 import { CreateForm } from './CreateForm';
 import { useClipboardTimer } from '../../shared/useClipboardTimer';
@@ -21,12 +22,6 @@ import { isScannablePageUrl, scanVisibleTabForTotp, UNSUPPORTED_PAGE_MESSAGE, ty
 import { ScannedTotpDialog } from './ScannedTotpDialog';
 import { saveScannedTotp, type ScannedTotpDestination } from './saveScannedTotp';
 import { flattenGroups } from '../../shared/groups';
-
-function collectEntries(node: TreeNode, acc: EntrySummary[] = []): EntrySummary[] {
-  for (const e of node.entries) acc.push(e);
-  for (const c of node.children) collectEntries(c, acc);
-  return acc;
-}
 
 function buildGroupNames(node: TreeNode, map: Map<string, string> = new Map()) {
   for (const e of node.entries) map.set(e.id, node.name);
@@ -211,9 +206,8 @@ function UnlockedPopup({ dirty, refresh, unlockNotice, sessionKey }: {
   }
 
   const query = q.trim().toLowerCase();
-  const searchResults = useMemo(() => query && tree
-    ? collectEntries(tree).filter(e => `${e.title} ${e.username} ${e.url}`.toLowerCase().includes(query))
-    : [], [query, tree]);
+  const searchIndex = useMemo(() => (tree ? buildSearchIndex(tree) : null), [tree]);
+  const searchResults = useMemo(() => (searchIndex ? searchEntries(searchIndex, query) : []), [searchIndex, query]);
   const searching = query.length > 0;
   const shown = searching ? searchResults : entries;
   const groupNames = tree ? buildGroupNames(tree) : new Map<string, string>();

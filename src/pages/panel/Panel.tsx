@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 import { Save, Loader2, FolderClosed, FolderOpen, FileText, CreditCard, X, Lock,
   ChevronRight, ChevronDown, Plus, Pencil, Trash2, Check, Search, Paperclip, KeyRound,
   Database, ShieldCheck } from 'lucide-react';
@@ -14,6 +14,7 @@ import { loadSettings } from '../../shared/settings';
 import { applyTheme } from '../../shared/theme';
 import { consumeOpenEntry, watchOpenEntry } from '../../shared/openEntry';
 import { maskCardNumber } from '../../shared/cardMask';
+import { buildSearchIndex, searchEntries, LIST_PAGE_SIZE } from '../../shared/entrySearch';
 import type { TreeNode } from '../../shared/entry';
 import { mergeTotpImportChunks, type TotpImportAssignment, type TotpImportResult } from '../../shared/totpImport';
 import { googleAuthenticatorImporter } from '../../background/totpImport';
@@ -56,12 +57,6 @@ export function EntryIndicators({ hasTotp, hasAttachments, expired }:
       {expired && <span className="badge-danger badge">expired</span>}
     </span>
   );
-}
-
-function collectEntries(node: TreeNode, acc: FlatEntry[] = []): FlatEntry[] {
-  for (const e of node.entries) acc.push(e);
-  for (const c of node.children) collectEntries(c, acc);
-  return acc;
 }
 
 interface GroupOps {
@@ -332,13 +327,19 @@ function UnlockedPanel({ dirty, refresh, unlockNotice }: {
     }
   }
 
-  const group = tree && selGroup ? findGroup(tree, selGroup) : null;
-  const q = query.trim().toLowerCase();
+  const searchIndex = useMemo(() => (tree ? buildSearchIndex(tree) : null), [tree]);
+  const deferredQuery = useDeferredValue(query); // keep typing responsive on big vaults
+  const q = deferredQuery.trim().toLowerCase();
   const searching = q.length > 0;
-  const shown = searching && tree
-    ? collectEntries(tree).filter(e =>
-        `${e.title} ${e.username} ${e.url}`.toLowerCase().includes(q))
-    : group ? group.entries : [];
+  const matches = useMemo(() => (searchIndex && searching ? searchEntries(searchIndex, q) : null),
+    [searchIndex, searching, q]);
+  const group = tree && selGroup ? findGroup(tree, selGroup) : null;
+  const listAll = matches ?? (group ? group.entries : []);
+  // "Show more" is scoped to what is listed, so a new query or group resets it without an effect.
+  const scope = `${selGroup ?? ''}\u0000${q}`;
+  const [pageState, setPageState] = useState({ scope: '', limit: LIST_PAGE_SIZE });
+  const limit = pageState.scope === scope ? pageState.limit : LIST_PAGE_SIZE;
+  const shown = listAll.slice(0, limit);
   const editorGroupId = tree && selEntry
     ? findEntryGroup(tree, selEntry)?.groupId
     : selGroup ?? undefined;
@@ -439,6 +440,11 @@ function UnlockedPanel({ dirty, refresh, unlockNotice }: {
               : <div className="empty-state mt-12">
                   {searching ? 'No entries match your search.' : group ? 'This group has no entries.' : 'Select a group.'}
                 </div>}
+            {listAll.length > limit && (
+              <button className="btn-secondary mx-3 my-2"
+                onClick={() => setPageState({ scope, limit: limit + LIST_PAGE_SIZE })}>
+                Show more ({listAll.length - limit} hidden)
+              </button>)}
           </div>
         </div>
       </div>
