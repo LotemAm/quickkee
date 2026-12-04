@@ -320,3 +320,16 @@ test('identical sync-status polls do not re-render the popup', async () => {
   expect(onRender.mock.calls.length).toBeGreaterThan(settledRenders);
   expect(screen.getByTitle('Pending upload')).toBeInTheDocument();
 });
+
+test.each([
+  [true, 'Cloud sign-in expired — reconnect in Settings'],
+  [false, 'Offline — changes will sync later'],
+])('sync badge for a vault needing reconnect while online is %s', async (online, title) => {
+  mocks.send.mockImplementation(async (request: Request) => request.type === 'getSyncStatus'
+    ? { ok: true, source: 'cloud', pendingUpload: true, online, needsReconnect: true } : respond(request));
+  render(<Popup />);
+  act(() => onMessage.fire({ type: 'snapshot', snapshot: {
+    workerIdentity: 'worker', generation: 1, sequence: 1, locked: false, dirty: false,
+  } }));
+  expect(await screen.findByTitle(title)).toBeInTheDocument();
+});

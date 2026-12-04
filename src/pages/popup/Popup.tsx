@@ -57,7 +57,7 @@ function UnlockedPopup({ dirty, refresh, unlockNotice, sessionKey }: {
   const [q, setQ] = useState(''); const [tab, setTab] = useState<{ id: number; url: string } | null>(null);
   const [rootGroup, setRootGroup] = useState(''); const [clearSecs, setClearSecs] = useState(30);
   const [pwgen, setPwgen] = useState<PwGenOpts>(DEFAULT_PWGEN);
-  const [sync, setSync] = useState<{ source: string | null; pendingUpload: boolean; online: boolean } | null>(null);
+  const [sync, setSync] = useState<{ source: string | null; pendingUpload: boolean; online: boolean; needsReconnect: boolean } | null>(null);
   const [creating, setCreating] = useState(false);
   const [scanning, setScanning] = useState(false);
   const [scanError, setScanError] = useState('');
@@ -145,9 +145,9 @@ function UnlockedPopup({ dirty, refresh, unlockNotice, sessionKey }: {
     // Keep the previous object when nothing changed so an idle poll does not re-render the popup.
     const tick = () => sendToSW({ type: 'getSyncStatus' }).then(r => {
       if (!isAlive() || !r.ok) return;
-      const next = { source: r.source, pendingUpload: r.pendingUpload, online: r.online };
+      const next = { source: r.source, pendingUpload: r.pendingUpload, online: r.online, needsReconnect: r.needsReconnect === true };
       setSync(prev => prev && prev.source === next.source && prev.pendingUpload === next.pendingUpload
-        && prev.online === next.online ? prev : next);
+        && prev.online === next.online && prev.needsReconnect === next.needsReconnect ? prev : next);
     }).catch(() => { /* Worker restarting; the next tick retries. */ });
     void tick();
     const iv = setInterval(tick, 4000);
@@ -230,9 +230,10 @@ function UnlockedPopup({ dirty, refresh, unlockNotice, sessionKey }: {
           {sync?.source === 'cloud' && (
             <span className="sync-badge" title={
               !sync.online ? 'Offline — changes will sync later'
+                : sync.needsReconnect ? 'Cloud sign-in expired — reconnect in Settings'
                 : sync.pendingUpload ? 'Pending upload' : 'Synced'
             }>
-              {!sync.online ? <CloudOff size={15} /> : sync.pendingUpload ? <RefreshCw size={15} /> : <Cloud size={15} />}
+              {!sync.online ? <CloudOff size={15} /> : sync.needsReconnect || sync.pendingUpload ? <RefreshCw size={15} /> : <Cloud size={15} />}
             </span>
           )}
           <button className="icon-btn" aria-label="Lock database" title="Lock database" onClick={() => {
