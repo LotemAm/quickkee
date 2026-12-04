@@ -6,13 +6,18 @@ vi.mock('./router', () => ({ CLIPBOARD_CLEAR_ALARM: 'clipboard-clear', depsFor: 
   makeRouter: (ctx: SwContext) => { state.ctx = ctx; return vi.fn(); } }));
 vi.mock('./testCommands', () => ({ registerTestCommands: vi.fn() }));
 vi.mock('../../background/vault', () => ({ Vault: class {
-  lifecycleGeneration = 1; dirty = true; open = true;
+  lifecycleGeneration = 1; mutationVersion = 0; dirty = true; open = true;
+  countForUrl = vi.fn(() => 1);
   isOpen() { return this.open; }
   lock() { this.lifecycleGeneration++; this.open = false; this.dirty = false; }
 } }));
 vi.mock('../../background/autolock', () => ({ AutoLock: class { disarm = vi.fn(); } }));
 vi.mock('../../background/credentialCaptureStore', () => ({ CredentialCaptureStore: class { clearAll = vi.fn(); clearTab = vi.fn(); hasPendingForTab = vi.fn(); } }));
-vi.mock('../../background/icon', () => ({ updateIconForTab: vi.fn() }));
+// Like the real one: counts matches only while the vault is open, before any await.
+vi.mock('../../background/icon', () => ({ updateIconForTab: vi.fn(
+  async (_tabId: number, url: string, vault: { isOpen(): boolean; countForUrl(url: string): number }) => {
+    if (vault.isOpen()) vault.countForUrl(url);
+  }) }));
 vi.mock('../../background/sync', () => ({ retryPending: state.retry }));
 vi.mock('../../shared/createDraft', () => ({ clearAllDrafts: state.clearDrafts }));
 vi.mock('../../background/sources/googleOAuth', () => ({ GOOGLE_HOSTED_CALLBACK_MESSAGE: 'oauth', handleHostedGoogleOAuthMessage: vi.fn() }));
@@ -330,5 +335,94 @@ describe('scheduled clipboard clear', () => {
     await stubs.ctx.persistPendingClipboardHash(null);
     await stubs.finish();
     await expectNothingPending(stubs);
+  });
+});
+
+describe('batched icon refresh', () => {
+  const tabs = (count: number, url = (i: number) => `https://site${i % 3}.test/`) =>
+    Array.from({ length: count }, (_, i) => ({ id: i + 1, url: url(i) }));
+  async function start(list: object[]) {
+    const { ctx, webNavigation } = await setup();
+    const { updateIconForTab } = await import('../../background/icon');
+    vi.mocked(chrome.tabs.query as (q: object) => Promise<object[]>).mockResolvedValue(list);
+    const vault = ctx.vault as unknown as {
+      open: boolean; mutationVersion: number; lifecycleGeneration: number; countForUrl: ReturnType<typeof vi.fn>;
+    };
+    const refresh = () => ctx.refreshAllIcons() as unknown as Promise<void>;
+    const updated = () => vi.mocked(updateIconForTab).mock.calls.map(call => call[0]);
+    return { refresh, updated, vault, webNavigation };
+  }
+  // Settles every pending promise continuation without letting any timer fire.
+  const flushMicrotasks = async () => { for (let i = 0; i < 100; i++) await Promise.resolve(); };
+  const warn = (webNavigation: { onErrorOccurred: ReturnType<typeof event> }, tabId: number) =>
+    webNavigation.onErrorOccurred.fire({ tabId, frameId: 0, error: 'net::ERR_CERT_AUTHORITY_INVALID' });
+  afterEach(() => { vi.useRealTimers(); });
+
+  test('counts each distinct URL once while updating every tab', async () => {
+    const { refresh, updated, vault } = await start(tabs(24));
+    await refresh();
+    expect(vault.countForUrl).toHaveBeenCalledTimes(3);
+    expect(updated()).toHaveLength(24);
+  });
+
+  test('a locked vault still updates every tab without counting', async () => {
+    const { refresh, updated, vault } = await start(tabs(24));
+    vault.open = false;
+    await refresh();
+    expect(vault.countForUrl).not.toHaveBeenCalled();
+    expect(updated()).toHaveLength(24);
+  });
+
+  test('skips warned tabs and tabs without an id or url', async () => {
+    const { refresh, updated, webNavigation } = await start([
+      { id: 1, url: 'https://a.test/' }, { url: 'https://b.test/' }, { id: 3 }, { id: 4, url: 'https://c.test/' },
+      { id: 5, url: 'https://d.test/' },
+    ]);
+    warn(webNavigation, 4);
+    await refresh();
+    expect(updated()).toEqual([1, 5]);
+  });
+
+  test('yields between chunks of eight tabs', async () => {
+    const { refresh, updated } = await start(tabs(40));
+    vi.useFakeTimers();
+    const done = refresh();
+    await flushMicrotasks();
+    expect(updated()).toHaveLength(8);
+    await vi.runAllTimersAsync();
+    await done;
+    expect(updated()).toHaveLength(40);
+  });
+
+  test('a tab warned during a yield keeps its warning badge', async () => {
+    const { refresh, updated, webNavigation } = await start(tabs(10));
+    vi.useFakeTimers();
+    const done = refresh();
+    await flushMicrotasks();
+    warn(webNavigation, 9);
+    await vi.runAllTimersAsync();
+    await done;
+    expect(updated()).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 10]);
+  });
+
+  test.each(['mutationVersion', 'lifecycleGeneration'] as const)(
+    'a %s change between chunks drops the cached counts', async field => {
+      const { refresh, vault } = await start(tabs(16, () => 'https://same.test/'));
+      vi.useFakeTimers();
+      const done = refresh();
+      await flushMicrotasks();
+      expect(vault.countForUrl).toHaveBeenCalledOnce();
+      vault[field]++;
+      await vi.runAllTimersAsync();
+      await done;
+      expect(vault.countForUrl).toHaveBeenCalledTimes(2);
+    });
+
+  test('one failing tab does not stop the later chunks', async () => {
+    const { refresh, updated } = await start(tabs(20));
+    const { updateIconForTab } = await import('../../background/icon');
+    vi.mocked(updateIconForTab).mockRejectedValueOnce(new Error('No tab with id: 1'));
+    await refresh();
+    expect(updated()).toHaveLength(20);
   });
 });

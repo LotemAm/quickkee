@@ -211,10 +211,29 @@ chrome.tabs.onRemoved.addListener(tabId => {
   removeWarnedTab(tabId);
   void credentialCaptures.clearTab(tabId);
 });
+// Counting matches is the expensive part, so the burst after unlock counts each distinct URL
+// once and yields between chunks to let other worker events run.
+const ICON_BATCH = 8;
 async function refreshAllIcons() {
-  const tabs = await chrome.tabs.query({});
-  for (const t of tabs) {
-    if (t.id && t.url && !warnedTabs.has(t.id)) void updateIconForTab(t.id, t.url, vault);
+  const tabs = (await chrome.tabs.query({})).filter(t => t.id && t.url && !warnedTabs.has(t.id));
+  let counts = new Map<string, number>();
+  let stamp = '';
+  const cached = {
+    isOpen: () => vault.isOpen(),
+    countForUrl: (url: string) => {
+      let n = counts.get(url);
+      if (n === undefined) { n = vault.countForUrl(url); counts.set(url, n); }
+      return n;
+    },
+  };
+  for (let i = 0; i < tabs.length; i += ICON_BATCH) {
+    // Counts are reused only while the same vault session holds the same entries.
+    const now = `${vault.lifecycleGeneration}:${vault.mutationVersion}`;
+    if (now !== stamp) { counts = new Map(); stamp = now; }
+    await Promise.all(tabs.slice(i, i + ICON_BATCH)
+      .filter(t => !warnedTabs.has(t.id!)) // may have been warned during a yield
+      .map(t => updateIconForTab(t.id!, t.url!, cached).catch(() => {})));
+    if (i + ICON_BATCH < tabs.length) await new Promise<void>(resolve => setTimeout(resolve, 0));
   }
 }
 
