@@ -11,7 +11,7 @@ import { resolvePopupFillTargets, resolveInlineFillTarget, revalidatePopupFillTa
 import type { Request, Response } from '../../shared/messages';
 import { CARDHOLDER_NAME_KEY } from '../../shared/entry';
 import { arrayBufferToBase64, base64ToArrayBuffer } from '../../shared/bytes';
-import { providerFor, __hasOverride } from './cloudRouting';
+import { providerFor, __hasOverride, type ProviderMode } from './cloudRouting';
 import { openCloud, saveCloud, type SyncDeps } from '../../background/sync';
 import { getAccessToken, disconnect, DROPBOX_OAUTH, hasStoredRefreshToken } from '../../background/sources/oauth';
 import { disconnectGoogle, getGoogleAccessToken, isGoogleConnected } from '../../background/sources/googleOAuth';
@@ -52,8 +52,8 @@ export interface SwContext {
   notifyCredentialPrompt?(tabId: number): void;
 }
 
-export function depsFor(ctx: SwContext, src: CloudFileSource): SyncDeps {
-  return { vault: ctx.vault, provider: providerFor(src.provider), online: ctx.online,
+export function depsFor(ctx: SwContext, src: CloudFileSource, mode: ProviderMode = 'interactive'): SyncDeps {
+  return { vault: ctx.vault, provider: providerFor(src.provider, mode), online: ctx.online,
     isCurrent: () => ctx.getCurrentSource() === src };
 }
 

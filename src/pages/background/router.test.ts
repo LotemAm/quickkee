@@ -466,6 +466,13 @@ describe('open and save cancellation', () => {
     ctx.doLock(); expect(deps.isCurrent?.()).toBe(false);
   });
 
+  test.each(['dropbox', 'gdrive'] as const)('depsFor gives background %s callers their own provider', provider => {
+    const { ctx } = makeCtx();
+    const source: CloudFileSource = { kind: 'cloud', provider, fileId: 'A', basedOnRev: 'rA' };
+    ctx.setCurrentSource(source);
+    expect(depsFor(ctx, source, 'background').provider).not.toBe(depsFor(ctx, source).provider);
+  });
+
   test.each(['serialize', 'write'] as const)('a stale local save at %s cannot acknowledge the replacement cloud vault', async phase => {
     const { ctx, handle_ } = makeCtx(); await unlockHappyPath(handle_);
     const id = ctx.vault.entriesForUrl('https://github.com')[0].id;
