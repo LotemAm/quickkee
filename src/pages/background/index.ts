@@ -24,8 +24,11 @@ const autolock = new AutoLock(() => doLock());
 chrome.runtime.onInstalled.addListener(openWelcomeOnInstall);
 
 let pendingClipboardHash: string | null = null;
+// Bumped by every schedule/cancel so an in-flight clear can tell a newer copy replaced its hash.
+let clipboardEpoch = 0;
 
 async function persistPendingClipboardHash(hash: string | null): Promise<void> {
+  clipboardEpoch++;
   pendingClipboardHash = hash;
   try {
     if (hash === null) await chrome.storage.session.remove('qkClipHash');
@@ -52,6 +55,7 @@ async function ensureOffscreen(): Promise<void> {
 }
 
 async function runClipboardClear(): Promise<void> {
+  const epoch = clipboardEpoch;
   const textHash = await readPendingClipboardHash();
   if (!textHash) return;
   try {
@@ -60,7 +64,7 @@ async function runClipboardClear(): Promise<void> {
   } catch { /* offscreen document unavailable; nothing more we can do */ }
   finally {
     await chrome.offscreen.closeDocument?.().catch(() => {});
-    await persistPendingClipboardHash(null);
+    if (clipboardEpoch === epoch) await persistPendingClipboardHash(null);
   }
 }
 

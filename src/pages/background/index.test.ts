@@ -28,17 +28,21 @@ function event() {
 async function setup() {
   vi.resetModules();
   const runtime = { id: 'own', getURL: (path: string) => `chrome-extension://own/${path}`,
-    onConnect: event(), onMessage: event(), onMessageExternal: event(), onSuspend: event(), onStartup: event(), onInstalled: event(), getPlatformInfo: vi.fn() };
+    onConnect: event(), onMessage: event(), onMessageExternal: event(), onSuspend: event(), onStartup: event(), onInstalled: event(), getPlatformInfo: vi.fn(),
+    sendMessage: vi.fn(async (_message: unknown) => ({ done: true })) };
+  const offscreen = { hasDocument: vi.fn(async () => false), createDocument: vi.fn(async () => {}),
+    closeDocument: vi.fn(async () => {}), Reason: { CLIPBOARD: 'CLIPBOARD' } };
+  const storage = { session: { get: vi.fn(async () => ({})), set: vi.fn(async () => {}), remove: vi.fn(async () => {}) } };
   const alarms = { create: vi.fn(), clear: vi.fn(), onAlarm: event() };
   const webNavigation = { onBeforeNavigate: event(), onErrorOccurred: event() };
-  vi.stubGlobal('chrome', { runtime, alarms,
+  vi.stubGlobal('chrome', { runtime, alarms, offscreen, storage,
     tabs: { onUpdated: event(), onRemoved: event(), query: vi.fn(async () => []), sendMessage: vi.fn(async () => undefined) },
     webNavigation, action: { setBadgeText: vi.fn(), setBadgeBackgroundColor: vi.fn(), setTitle: vi.fn() } });
   await import('./index');
   const port = { name: VAULT_STATUS_PORT, sender: { id: 'own', url: runtime.getURL('src/pages/popup/index.html') },
     postMessage: vi.fn(), disconnect: vi.fn(), onDisconnect: event(), onMessage: event() };
   runtime.onConnect.fire(port);
-  return { runtime, alarms, webNavigation, port, ctx: state.ctx! };
+  return { runtime, alarms, offscreen, storage, webNavigation, port, ctx: state.ctx! };
 }
 afterEach(() => { vi.unstubAllGlobals(); vi.clearAllMocks(); });
 
@@ -202,5 +206,56 @@ describe('lock-time icon refresh', () => {
     (ctx.vault as unknown as { open: boolean }).open = false;
     runtime.onStartup.fire();
     expect(chrome.tabs.query).toHaveBeenCalledOnce();
+  });
+});
+
+describe('scheduled clipboard clear', () => {
+  const clearRequest = (textHash: string) => ({ __qkOffscreen: true, cmd: 'clearIfMatch', textHash });
+
+  /** Schedule 'hash-1', fire its alarm and hold the run inside the offscreen request. */
+  async function startHeldClear() {
+    const stubs = await setup();
+    const gate = Promise.withResolvers<void>();
+    stubs.runtime.sendMessage.mockImplementationOnce(async () => { await gate.promise; return { done: true }; });
+    await stubs.ctx.persistPendingClipboardHash('hash-1');
+    stubs.alarms.onAlarm.fire({ name: 'clipboard-clear' });
+    await vi.waitFor(() => expect(stubs.runtime.sendMessage).toHaveBeenCalledWith(clearRequest('hash-1')));
+    const finish = async () => {
+      gate.resolve();
+      await vi.waitFor(() => expect(stubs.offscreen.closeDocument).toHaveBeenCalled());
+    };
+    return { ...stubs, finish };
+  }
+
+  /** An alarm with nothing pending reads storage.session and sends nothing. */
+  async function expectNothingPending({ alarms, runtime, storage }: Awaited<ReturnType<typeof setup>>) {
+    const sent = runtime.sendMessage.mock.calls.length;
+    alarms.onAlarm.fire({ name: 'clipboard-clear' });
+    await vi.waitFor(() => expect(storage.session.get).toHaveBeenCalledWith('qkClipHash'));
+    expect(runtime.sendMessage).toHaveBeenCalledTimes(sent);
+  }
+
+  test('a hash scheduled while a clear is running survives it', async () => {
+    const { ctx, alarms, runtime, finish } = await startHeldClear();
+    await ctx.persistPendingClipboardHash('hash-2');
+    await finish();
+    alarms.onAlarm.fire({ name: 'clipboard-clear' });
+    await vi.waitFor(() => expect(runtime.sendMessage).toHaveBeenCalledWith(clearRequest('hash-2')));
+  });
+
+  test('a completed clear drops its pending hash', async () => {
+    const stubs = await setup();
+    await stubs.ctx.persistPendingClipboardHash('hash-1');
+    stubs.alarms.onAlarm.fire({ name: 'clipboard-clear' });
+    await vi.waitFor(() => expect(stubs.storage.session.remove).toHaveBeenCalledWith('qkClipHash'));
+    expect(stubs.runtime.sendMessage).toHaveBeenCalledExactlyOnceWith(clearRequest('hash-1'));
+    await expectNothingPending(stubs);
+  });
+
+  test('cancelling during a clear leaves no pending hash behind', async () => {
+    const stubs = await startHeldClear();
+    await stubs.ctx.persistPendingClipboardHash(null);
+    await stubs.finish();
+    await expectNothingPending(stubs);
   });
 });
