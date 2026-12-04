@@ -60,6 +60,8 @@ test('scans a visible TOTP QR from a realistic account page and persists it', as
   await openBrowserActionPopup(context, extensionId, seed);
   await expect.poll(() => popupText(seed)).toContain('Localhost Login');
   await clickPopupButton(seed, 'Add entry');
+  // The create form loads on demand, so it appears a moment after the click.
+  await expect.poll(() => popupText(seed)).toContain('New entry for');
   await clickPopupButton(seed, 'Scan page QR');
 
   await expect.poll(() => popupText(seed), { timeout: 15_000 }).toContain('Confirm the scanned account and destination.');
