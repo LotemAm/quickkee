@@ -46,8 +46,9 @@ test('username defaults, form-only formatting, narrow popup, and draft recovery 
   await popup.screenshot({ path: testInfo.outputPath('username-options-340px.png'), fullPage: true });
   expect(await popup.evaluate(async () => (await chrome.storage.local.get('nameGeneratorOptions')).nameGeneratorOptions)).toEqual(defaults);
   await expect.poll(() => popup.evaluate(async url => {
-    const stored = await chrome.storage.session.get<{ createDraft?: Record<string, CreateDraft> }>('createDraft');
-    return stored.createDraft?.[url]?.username;
+    const key = `createDraft:${url}`;
+    const stored = await chrome.storage.session.get<Record<string, CreateDraft>>(key);
+    return stored[key]?.username;
   }, http.url)).toBe(username);
   await popup.close();
 
