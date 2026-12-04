@@ -4,7 +4,7 @@ import type { Request } from '../../shared/messages';
 import type { EntryView, TreeNode } from '../../shared/entry';
 import type { ScannedPageTotp } from './scanVisibleTabForTotp';
 
-const mocks = vi.hoisted(() => ({ send: vi.fn(), scan: vi.fn(), writeDraft: vi.fn(), clearDraft: vi.fn(), copy: vi.fn(), unlockRender: vi.fn(), unlockFactory: vi.fn() }));
+const mocks = vi.hoisted(() => ({ send: vi.fn(), scan: vi.fn(), writeDraft: vi.fn(), clearDraft: vi.fn(), copy: vi.fn(), unlockRender: vi.fn(), unlockFactory: vi.fn(), createFormFactory: vi.fn() }));
 vi.mock('../../shared/messages', () => ({ sendToSW: mocks.send }));
 vi.mock('../../shared/UnlockScreen', () => {
   mocks.unlockFactory();
@@ -16,6 +16,10 @@ vi.mock('../../shared/theme', () => ({ applyTheme: vi.fn() }));
 vi.mock('../../shared/createDraft', () => ({ loadDraft: async () => null, saveDraft: mocks.writeDraft, clearDraft: mocks.clearDraft }));
 vi.mock('./scanVisibleTabForTotp', () => ({ scanVisibleTabForTotp: mocks.scan,
   isScannablePageUrl: (url: string) => url?.startsWith('https:'), UNSUPPORTED_PAGE_MESSAGE: 'unsupported' }));
+vi.mock('./CreateForm', async importOriginal => {
+  mocks.createFormFactory();
+  return importOriginal();
+});
 vi.mock('./ScannedTotpDialog', () => ({ ScannedTotpDialog: ({ config, onConfirm }: {
   config: { secret: string }; onConfirm: (destination: { type: 'existing'; entryId: string }) => Promise<string | null>;
 }) => <div><input aria-label="Scanned secret" value={config.secret} readOnly />
@@ -91,6 +95,27 @@ test('a locked first snapshot keeps the pending shell until UnlockScreen can ren
   expect(mocks.unlockFactory).toHaveBeenCalledOnce();
 });
 
+test('CreateForm loads only on "Add entry", and the entry list stays until the form can render', async () => {
+  render(<Popup />); transition(false);
+  const add = await screen.findByRole('button', { name: 'Add entry' });
+  expect(mocks.createFormFactory).not.toHaveBeenCalled();
+  // Record every DOM change: no frame may show neither the list nor the form.
+  const blankFrames: string[] = [];
+  const observer = new MutationObserver(() => {
+    const text = document.body.textContent ?? '';
+    if (!text.includes('Private login') && !text.includes('Create & Save')) blankFrames.push(text);
+  });
+  observer.observe(document.body, { subtree: true, childList: true, characterData: true });
+  fireEvent.click(add);
+  expect(screen.getByText('Private login')).toBeInTheDocument();
+  expect(await screen.findByRole('button', { name: 'Create & Save' })).toBeInTheDocument();
+  await act(async () => { await Promise.resolve(); });
+  observer.disconnect();
+  expect(blankFrames).toEqual([]);
+  expect(screen.queryByText('Private login')).not.toBeInTheDocument();
+  expect(mocks.createFormFactory).toHaveBeenCalledOnce();
+});
+
 test.each(['lock', 'disconnect'])('%s unmounts visible TOTP, entries and search state', async reason => {
   render(<Popup />); transition(false);
   await screen.findByText('Private login');
@@ -140,7 +165,7 @@ test('a late scan does not request entries/tree or remount its secret dialog', a
   render(<Popup />); transition(false);
   await screen.findByText('Private login');
   fireEvent.click(screen.getByRole('button', { name: 'Add entry' }));
-  fireEvent.click(screen.getByRole('button', { name: 'Scan page QR' }));
+  fireEvent.click(await screen.findByRole('button', { name: 'Scan page QR' }));
   const before = mocks.send.mock.calls.length;
   transition(true, 2);
   await act(async () => { late.resolve(scanned); });
@@ -154,7 +179,7 @@ test('lock during scanned-TOTP mutation cancels the helper save and parent refre
   render(<Popup />); transition(false);
   await screen.findByText('Private login');
   fireEvent.click(screen.getByRole('button', { name: 'Add entry' }));
-  fireEvent.click(screen.getByRole('button', { name: 'Scan page QR' }));
+  fireEvent.click(await screen.findByRole('button', { name: 'Scan page QR' }));
   await screen.findByLabelText('Scanned secret');
   fireEvent.click(screen.getByRole('button', { name: 'Confirm scanned' }));
   await waitFor(() => expect(mocks.send.mock.calls.some(([request]) => request.type === 'updateEntry')).toBe(true));

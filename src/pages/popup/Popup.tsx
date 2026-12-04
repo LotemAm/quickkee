@@ -14,14 +14,17 @@ import { DEFAULT_PWGEN, type PwGenOpts } from '../../shared/pwgen';
 import { buildSearchIndex, searchEntries } from '../../shared/entrySearch';
 import type { EntryView, TreeNode } from '../../shared/entry';
 import { EntryCard } from './EntryCard';
-import { CreateForm } from './CreateForm';
+import { lazyComponent, LazyLoadAlert } from '../../shared/lazyComponent';
 import { useClipboardTimer } from '../../shared/useClipboardTimer';
 import { ClipboardBar } from '../../shared/ClipboardBar';
 import { loadDraft } from '../../shared/createDraft';
 import { isScannablePageUrl, scanVisibleTabForTotp, UNSUPPORTED_PAGE_MESSAGE, type ScannedPageTotp } from './scanVisibleTabForTotp';
-import { ScannedTotpDialog } from './ScannedTotpDialog';
 import { saveScannedTotp, type ScannedTotpDestination } from './saveScannedTotp';
 import { flattenGroups } from '../../shared/groups';
+
+const CreateFormView = lazyComponent(() => import('./CreateForm'), 'CreateForm');
+const ScannedTotpDialogView = lazyComponent(() => import('./ScannedTotpDialog'), 'ScannedTotpDialog');
+const preloadCreateForm = () => { void CreateFormView.preload(); };
 
 function buildGroupNames(node: TreeNode, map: Map<string, string> = new Map()) {
   for (const e of node.entries) map.set(e.id, node.name);
@@ -59,6 +62,8 @@ function UnlockedPopup({ dirty, refresh, unlockNotice, sessionKey }: {
   const [scanError, setScanError] = useState('');
   const [scanned, setScanned] = useState<ScannedPageTotp | null>(null);
   const [notice, setNotice] = useState<{ kind: 'success' | 'error'; message: string } | null>(null);
+  const CreateForm = CreateFormView.useComponent();
+  const ScannedTotpDialog = ScannedTotpDialogView.useComponent();
 
   useEffect(() => {
     if (previousDirty.current === dirty) return;
@@ -86,6 +91,8 @@ function UnlockedPopup({ dirty, refresh, unlockNotice, sessionKey }: {
       sendToSW({ type: 'getEntriesForUrl', url }),
       sendToSW({ type: 'getTree' }),
     ]);
+    // A site without entries shows the form instead of a list: load it before committing the empty list.
+    if (entryResult.ok && entryResult.entries.length === 0) await CreateFormView.preload();
     if (!isAlive()) return false;
     if (entryResult.ok) setEntries(entryResult.entries);
     if (treeResult.ok) {
@@ -130,7 +137,9 @@ function UnlockedPopup({ dirty, refresh, unlockNotice, sessionKey }: {
     const isAlive = captureLifetime();
     setCreating(false);
     void reloadVaultData(tab.url);
-    loadDraft(tab.url).then(d => isAlive() && d && setCreating(true));
+    loadDraft(tab.url).then(async d => {
+      if (isAlive() && d && await CreateFormView.preload() && isAlive()) setCreating(true);
+    });
   }, [tab, reloadVaultData, captureLifetime]);
   useEffect(() => {
     setScanned(current => current && (current.tabId !== tab?.id || current.pageUrl !== tab?.url) ? null : current);
@@ -159,12 +168,15 @@ function UnlockedPopup({ dirty, refresh, unlockNotice, sessionKey }: {
     setScanError('');
     setNotice(null);
     setScanned(null);
+    // The result dialog's chunk loads while the page is scanned.
+    const dialogReady = ScannedTotpDialogView.preload();
     try {
       const result = await scanVisibleTabForTotp();
       if (!isAlive()) return;
       const loaded = await reloadVaultData(result.pageUrl);
       if (!isAlive()) return;
       if (!loaded) throw new Error('Could not load vault entries for this page.');
+      if (!await dialogReady || !isAlive()) return;
       setTab({ id: result.tabId, url: result.pageUrl });
       setCreating(false);
       setScanned(result);
@@ -250,13 +262,14 @@ function UnlockedPopup({ dirty, refresh, unlockNotice, sessionKey }: {
           </button>
         </div>
       </header>
+      <LazyLoadAlert />
       {clipState && <ClipboardBar state={clipState} onCancel={cancel} />}
       {unlockNotice && <p role="status" className="mx-3 mt-2 text-xs" style={{ color: 'var(--text-muted)' }}>{unlockNotice}</p>}
       <div className="p-3">
         {scanError && <p className="alert-error mb-2" role="alert">{scanError}</p>}
         {notice && <p className={notice.kind === 'error' ? 'alert-error mb-2' : 'card mb-2 text-sm'}
           role={notice.kind === 'error' ? 'alert' : 'status'}>{notice.message}</p>}
-        {creating && tab && rootGroup && tree ? (
+        {creating && CreateForm && tab && rootGroup && tree ? (
           <>
             <button className="btn-secondary mb-2" onClick={() => setCreating(false)}>
               <X size={15} /> Cancel
@@ -276,19 +289,20 @@ function UnlockedPopup({ dirty, refresh, unlockNotice, sessionKey }: {
             {shown.map(e => tab && <EntryCard key={`${dataRevision}:${searching ? 'search' : 'url'}:${e.id}`} entry={e} tabId={tab.id} onCopy={copy} groupName={groupNames.get(e.id)} />)}
             {searching && shown.length === 0 &&
               <div className="empty-state mt-6">No entries match your search.</div>}
-            {!searching && entries.length === 0 && tab && rootGroup && tree &&
+            {!searching && entries.length === 0 && CreateForm && tab && rootGroup && tree &&
               <CreateForm key={tab.url} sessionKey={sessionKey} url={tab.url} tabId={tab.id} groups={flattenGroups(tree)} defaultGroupId={rootGroup}
                 clearSecs={clearSecs} pwgen={pwgen} scanPage={scanPageControl} onCreated={() =>
                 void reloadVaultData(tab.url)} />}
             {!searching && entries.length > 0 && tab && rootGroup && tree && (
-              <button className="btn-secondary w-full mt-2" onClick={() => setCreating(true)}>
+              <button className="btn-secondary w-full mt-2" onPointerEnter={preloadCreateForm} onFocus={preloadCreateForm}
+                onClick={() => void CreateFormView.preload().then(ok => { if (ok) setCreating(true); })}>
                 <Plus size={15} /> Add entry
               </button>
             )}
           </>
         )}
       </div>
-      {scanned && tree && rootGroup && (
+      {scanned && ScannedTotpDialog && tree && rootGroup && (
         <ScannedTotpDialog config={scanned.config} pageUrl={scanned.pageUrl} entries={entries}
           groups={flattenGroups(tree)} defaultGroupId={rootGroup}
           onCancel={() => setScanned(null)} onConfirm={confirmScanned} />
