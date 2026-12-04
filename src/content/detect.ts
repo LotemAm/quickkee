@@ -4,23 +4,37 @@ function loginTokens(input: HTMLInputElement): string[] {
   return input.autocomplete.toLowerCase().split(/\s+/);
 }
 
-/** True when neither `el` nor any ancestor is hidden by the `hidden` attribute,
- * `display: none`, or `visibility: hidden | collapse`. */
-export function isVisiblyRendered(el: Element): boolean {
-  const view = el.ownerDocument.defaultView;
-  for (let element: Element | null = el; element; element = element.parentElement) {
-    const style = view?.getComputedStyle(element);
-    if (element.hasAttribute('hidden') || style?.display === 'none' ||
-        style?.visibility === 'hidden' || style?.visibility === 'collapse') return false;
-  }
-  return true;
+function ownHidden(element: Element, view: Window | null): boolean {
+  const style = view?.getComputedStyle(element);
+  return element.hasAttribute('hidden') || style?.display === 'none' ||
+    style?.visibility === 'hidden' || style?.visibility === 'collapse';
 }
 
-function eligibleLoginInput(input: HTMLInputElement): boolean {
+/** True when neither `el` nor any ancestor is hidden by the `hidden` attribute,
+ * `display: none`, or `visibility: hidden | collapse`.
+ * `memo` shares ancestor results within ONE synchronous detection call. Never keep it
+ * longer: the page can hide a field at any time, and fill-time checks must stay live. */
+export function isVisiblyRendered(el: Element, memo?: WeakMap<Element, boolean>): boolean {
+  const view = el.ownerDocument.defaultView;
+  const chain: Element[] = [];
+  let visible = true;
+  for (let element: Element | null = el; element; element = element.parentElement) {
+    const known = memo?.get(element);
+    if (known !== undefined) { visible = known; break; }
+    chain.push(element);
+  }
+  for (let i = chain.length - 1; i >= 0; i--) { // top-most unknown ancestor first
+    visible = visible && !ownHidden(chain[i], view);
+    memo?.set(chain[i], visible);
+  }
+  return visible;
+}
+
+function eligibleLoginInput(input: HTMLInputElement, memo: WeakMap<Element, boolean>): boolean {
   if (!input.isConnected || input.matches(':disabled') || input.readOnly ||
       !['text', 'email', 'tel', 'password'].includes(input.type)) return false;
   if (loginTokens(input).some(token => token === 'one-time-code' || token.startsWith('cc-'))) return false;
-  if (!isVisiblyRendered(input)) return false;
+  if (!isVisiblyRendered(input, memo)) return false;
   return true;
 }
 
@@ -56,9 +70,16 @@ function loginFieldsInContext(inputs: HTMLInputElement[], preferred?: HTMLInputE
 
 export function findLoginFields(doc: Document, preferred?: HTMLInputElement | null): LoginFields {
   const empty: LoginFields = { username: null, password: null };
-  if (preferred && (preferred.ownerDocument !== doc || !eligibleLoginInput(preferred))) return empty;
-  const inputs = Array.from(doc.querySelectorAll<HTMLInputElement>('input')).filter(eligibleLoginInput);
-  if (preferred) return loginFieldsInContext(inputs.filter(input => input.form === preferred.form), preferred);
+  // Local on purpose: selection-time re-checks must see what the page changed since.
+  const memo = new WeakMap<Element, boolean>();
+  if (preferred && (preferred.ownerDocument !== doc || !eligibleLoginInput(preferred, memo))) return empty;
+  const all = Array.from(doc.querySelectorAll<HTMLInputElement>('input'));
+  if (preferred) {
+    // Only the focused field's form owner matters; narrow to it before any style reads.
+    const scoped = all.filter(input => input.form === preferred.form).filter(input => eligibleLoginInput(input, memo));
+    return loginFieldsInContext(scoped, preferred);
+  }
+  const inputs = all.filter(input => eligibleLoginInput(input, memo));
 
   const contexts = new Map<HTMLFormElement | null, HTMLInputElement[]>();
   for (const input of inputs) {
@@ -138,14 +159,18 @@ function segmentedGroups(inputs: HTMLInputElement[]): HTMLInputElement[][] {
 }
 
 export function findOtpFields(doc: Document, preferred?: HTMLInputElement | null): OtpFields {
-  const inputs = Array.from(doc.querySelectorAll<HTMLInputElement>('input')).filter(eligibleOtpInput);
-  const groups = segmentedGroups(inputs);
+  const otpInputs = () => Array.from(doc.querySelectorAll<HTMLInputElement>('input')).filter(eligibleOtpInput);
   if (preferred) {
-    const segmented = groups.find(group => group.includes(preferred));
-    if (segmented) return { inputs: segmented };
+    // Segmented groups only ever contain one-character inputs, so other fields need no scan.
+    if (preferred.maxLength === 1) {
+      const segmented = segmentedGroups(otpInputs()).find(group => group.includes(preferred));
+      if (segmented) return { inputs: segmented };
+    }
     if (hasOtpAutocomplete(preferred) || hasStrongOtpSignal(preferred)) return { inputs: [preferred] };
     return { inputs: [] };
   }
+  const inputs = otpInputs();
+  const groups = segmentedGroups(inputs);
   if (groups.length === 1) return { inputs: groups[0] };
   const standard = inputs.filter(hasOtpAutocomplete);
   if (standard.length === 1) return { inputs: standard };
@@ -202,18 +227,33 @@ export interface CardFields {
   cvv: HTMLInputElement | null;
 }
 
-function firstVisible<T extends Element>(doc: Document, selector: string): T | null {
-  return Array.from(doc.querySelectorAll<T>(selector)).find(isVisiblyRendered) ?? null;
+function firstVisible<T extends Element>(doc: Document, selector: string, memo: WeakMap<Element, boolean>): T | null {
+  return Array.from(doc.querySelectorAll<T>(selector)).find(element => isVisiblyRendered(element, memo)) ?? null;
+}
+
+const CARD_SELECTORS = {
+  number: 'input[autocomplete="cc-number"]',
+  name: 'input[autocomplete="cc-name"]',
+  exp: 'input[autocomplete="cc-exp"]',
+  expMonth: 'input[autocomplete="cc-exp-month"], select[autocomplete="cc-exp-month"]',
+  expYear: 'input[autocomplete="cc-exp-year"], select[autocomplete="cc-exp-year"]',
+  cvv: 'input[autocomplete="cc-csc"]',
+} as const;
+
+/** Cheap pre-check: a field that matches none of the card selectors can never be a detected card field. */
+export function isCardCandidate(el: Element): boolean {
+  return Object.values(CARD_SELECTORS).some(selector => el.matches(selector));
 }
 
 export function findCardFields(doc: Document): CardFields {
+  const memo = new WeakMap<Element, boolean>();
   return {
-    number: firstVisible<HTMLInputElement>(doc, 'input[autocomplete="cc-number"]'),
-    name: firstVisible<HTMLInputElement>(doc, 'input[autocomplete="cc-name"]'),
-    exp: firstVisible<HTMLInputElement>(doc, 'input[autocomplete="cc-exp"]'),
-    expMonth: firstVisible<Fillable>(doc, 'input[autocomplete="cc-exp-month"], select[autocomplete="cc-exp-month"]'),
-    expYear: firstVisible<Fillable>(doc, 'input[autocomplete="cc-exp-year"], select[autocomplete="cc-exp-year"]'),
-    cvv: firstVisible<HTMLInputElement>(doc, 'input[autocomplete="cc-csc"]'),
+    number: firstVisible<HTMLInputElement>(doc, CARD_SELECTORS.number, memo),
+    name: firstVisible<HTMLInputElement>(doc, CARD_SELECTORS.name, memo),
+    exp: firstVisible<HTMLInputElement>(doc, CARD_SELECTORS.exp, memo),
+    expMonth: firstVisible<Fillable>(doc, CARD_SELECTORS.expMonth, memo),
+    expYear: firstVisible<Fillable>(doc, CARD_SELECTORS.expYear, memo),
+    cvv: firstVisible<HTMLInputElement>(doc, CARD_SELECTORS.cvv, memo),
   };
 }
 

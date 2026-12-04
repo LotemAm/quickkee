@@ -1,6 +1,6 @@
 import {
   findLoginFields, fillFields, isLoginField, findCardFields, fillCardFields, isCardField, hasCardFields,
-  findOtpFields, fillOtpFields, isOtpField,
+  findOtpFields, fillOtpFields, isOtpField, isCardCandidate,
 } from '../../content/detect';
 import { showPopup, hidePopup } from '../../content/inlinePopup';
 import { sendToSW } from '../../shared/messages';
@@ -122,8 +122,8 @@ document.addEventListener('focusin', ev => {
 
   // Card fields take precedence over login-field detection so a field matching both
   // (e.g. a `type="password"` CVV input) is treated as a card field, not a login one.
-  const cardFields = findCardFields(document);
-  if (hasCardFields(cardFields) && isCardField(el, cardFields)) {
+  const cardFields = isCardCandidate(el) ? findCardFields(document) : null;
+  if (cardFields && hasCardFields(cardFields) && isCardField(el, cardFields)) {
     void sendToSW({ type: 'getCardEntrySummariesForUrl', url: location.href }).then(res => {
       if (!res.ok || res.summaries.length === 0) return;
       const cardEntries = res.summaries.map(s => ({ ...s, username: maskCardNumber(s.username) }));

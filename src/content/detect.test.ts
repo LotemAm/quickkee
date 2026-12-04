@@ -1,6 +1,6 @@
 import {
   findLoginFields, fillFields, isLoginField, findCardFields, isCardField, hasCardFields, fillCardFields,
-  findOtpFields, fillOtpFields, isOtpField,
+  findOtpFields, fillOtpFields, isOtpField, isCardCandidate, isVisiblyRendered,
 } from './detect';
 test('finds email-only field when no password present (single-step flow)', () => {
   document.body.innerHTML = `<form><input type="email" id="u" autocomplete="email"></form>`;
@@ -331,5 +331,98 @@ describe('login form scope', () => {
   test('does not use a card or OTP input as the fallback username', () => {
     document.body.innerHTML = '<form><input id="u"><input autocomplete="one-time-code"><input autocomplete="cc-name"><input id="p" type="password"></form>';
     expect(ids()).toEqual(['u', 'p']);
+  });
+});
+
+describe('focus detection cost', () => {
+  const input = (id: string) => document.getElementById(id) as HTMLInputElement;
+  const wrap = (inner: string) => `${'<div>'.repeat(10)}${inner}${'</div>'.repeat(10)}`;
+
+  afterEach(() => vi.restoreAllMocks());
+
+  test('preferred path reads styles only along the focused form', () => {
+    document.body.innerHTML = Array.from({ length: 100 },
+      (_, i) => `<form>${wrap(`<input type="email" id="u${i}">`)}</form>`).join('');
+    const styles = vi.spyOn(window, 'getComputedStyle');
+    expect(findLoginFields(document, input('u0')).username?.id).toBe('u0');
+    expect(styles.mock.calls.length).toBeLessThan(40);
+  });
+
+  test('document path reads each element at most once', () => {
+    document.body.innerHTML = `<form>${wrap(Array.from({ length: 60 },
+      (_, i) => i === 0 ? '<input type="password" id="p">' : `<input id="f${i}">`).join(''))}</form>`;
+    const styles = vi.spyOn(window, 'getComputedStyle');
+    expect(findLoginFields(document).password?.id).toBe('p');
+    expect(styles.mock.calls.length).toBeLessThanOrEqual(document.querySelectorAll('*').length);
+  });
+
+  test('login visibility is not remembered between calls', () => {
+    document.body.innerHTML = '<form><div><input type="password" id="p"></div></form>';
+    expect(findLoginFields(document, input('p')).password?.id).toBe('p');
+    input('p').parentElement!.style.display = 'none';
+    expect(findLoginFields(document, input('p'))).toEqual({ username: null, password: null });
+    expect(findLoginFields(document)).toEqual({ username: null, password: null });
+  });
+
+  test('card visibility is not remembered between calls', () => {
+    document.body.innerHTML = '<div><input autocomplete="cc-number" id="n"></div>';
+    expect(findCardFields(document).number?.id).toBe('n');
+    input('n').parentElement!.style.display = 'none';
+    expect(findCardFields(document).number).toBeNull();
+  });
+
+  test('a hidden ancestor hides a descendant that declares itself visible', () => {
+    document.body.innerHTML = '<div style="visibility:hidden"><input type="password" style="visibility:visible"></div>';
+    expect(findLoginFields(document)).toEqual({ username: null, password: null });
+    expect(findLoginFields(document, document.querySelector('input'))).toEqual({ username: null, password: null });
+  });
+
+  test('a shared memo gives the same visibility as a live walk for every element', () => {
+    document.body.innerHTML = `<div hidden><span><input></span></div>
+      <div style="display:none"><span><input></span></div>
+      <div style="visibility:collapse"><span><input></span></div>
+      <div style="visibility:hidden"><span style="visibility:visible"><input></span></div>
+      <div><span><input></span><input style="display:none"></div>`;
+    const elements = Array.from(document.querySelectorAll('*'));
+    // Both orders: ancestors cached before descendants, and descendants before ancestors.
+    for (const order of [elements, [...elements].reverse()]) {
+      const memo = new WeakMap<Element, boolean>();
+      for (const element of order) {
+        expect(isVisiblyRendered(element, memo)).toBe(isVisiblyRendered(element));
+        expect(isVisiblyRendered(element, new WeakMap())).toBe(isVisiblyRendered(element));
+      }
+    }
+  });
+
+  test.each([
+    '<input autocomplete="cc-number">', '<input autocomplete="cc-name">', '<input autocomplete="cc-exp">',
+    '<input autocomplete="cc-exp-month">', '<input autocomplete="cc-exp-year">', '<input autocomplete="cc-csc">',
+    '<select autocomplete="cc-exp-month"></select>', '<select autocomplete="cc-exp-year"></select>',
+  ])('isCardCandidate accepts %s', html => {
+    document.body.innerHTML = html;
+    expect(isCardCandidate(document.body.firstElementChild!)).toBe(true);
+  });
+
+  test.each(['<input type="text">', '<input type="password" autocomplete="current-password">'])(
+    'isCardCandidate rejects %s', html => {
+      document.body.innerHTML = html;
+      expect(isCardCandidate(document.body.firstElementChild!)).toBe(false);
+    },
+  );
+
+  test.each([['20', []], ['6', ['code']]])(
+    'a focused code field with maxlength %s is judged without scanning the document', (maxLength, expected) => {
+      document.body.innerHTML = `<input id="code" name="otp" maxlength="${maxLength}"><input id="other">`;
+      const scan = vi.spyOn(document, 'querySelectorAll');
+      expect(findOtpFields(document, input('code')).inputs.map(field => field.id)).toEqual(expected);
+      expect(scan).not.toHaveBeenCalled();
+    },
+  );
+
+  test('a focused one-character box still returns its whole labelled group', () => {
+    document.body.innerHTML = `<div role="group">Verification code ${
+      Array.from({ length: 6 }, (_, i) => `<input id="d${i}" maxlength="1">`).join('')}</div>`;
+    expect(findOtpFields(document, input('d3')).inputs.map(field => field.id))
+      .toEqual(['d0', 'd1', 'd2', 'd3', 'd4', 'd5']);
   });
 });
