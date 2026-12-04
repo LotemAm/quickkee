@@ -1,5 +1,5 @@
 import type { Vault } from './vault';
-import type { CloudProvider } from './sources/cloudProvider';
+import { isAuthRequiredError, type CloudProvider } from './sources/cloudProvider';
 import type { CloudFileSource } from '../shared/dbSource';
 import { cacheKey, getCache, putCache, type CacheRecord } from './cache';
 import { queueCloud } from './syncQueue';
@@ -17,7 +17,13 @@ export interface SyncDeps {
 }
 
 export interface OpenOutcome { basedOnRev: string; merged: boolean; offline: boolean }
-export interface SaveOutcome { basedOnRev: string; merged: boolean; pendingUpload: boolean }
+export interface SaveOutcome {
+  basedOnRev: string;
+  merged: boolean;
+  pendingUpload: boolean;
+  /** Set only when the provider needs the user to sign in again. */
+  authRequired?: true;
+}
 
 interface Operation {
   readonly session: number;
@@ -187,9 +193,10 @@ async function pushOrMerge(op: Operation, snapshot: Snapshot): Promise<SaveOutco
     guard(op);
     op.src.basedOnRev = rev;
     return { basedOnRev: rev, merged: true, pendingUpload: !res.ok };
-  } catch {
+  } catch (e) {
     // Cancellation must reject, even when the provider rejects after a lock/source change.
     guard(op);
-    return { basedOnRev: snapshot.baseRev, merged: false, pendingUpload: true };
+    return { basedOnRev: snapshot.baseRev, merged: false, pendingUpload: true,
+      ...(isAuthRequiredError(e) ? { authRequired: true as const } : {}) };
   }
 }

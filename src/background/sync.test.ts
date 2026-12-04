@@ -379,6 +379,33 @@ test('provider failure preserves pending bytes, rapid queued saves recover to th
   expect(d.vault.dirty).toBe(false);
 });
 
+test.each([
+  ['authRequired', true],
+  ['offline', false],
+] as const)('a retry that fails with %s keeps pending bytes and flags only a sign-in failure', async (message, needsAuth) => {
+  const { p, d, src, id } = await opened(`retry-failure-${message}`);
+  d.vault.updateEntry(id, { UserName: 'pending' }); p.setOffline(true);
+  await saveCloud(src, d);
+  const pending = (await getCache(cacheKey('dropbox', src.fileId)))!;
+  const revision = vi.spyOn(p, 'getRevision').mockRejectedValue(new Error(message)); p.setOffline(false);
+  try {
+    const outcome = await retryPending(src, d);
+    expect(outcome).toMatchObject({ pendingUpload: true });
+    expect(outcome!.authRequired).toBe(needsAuth ? true : undefined);
+    expect('authRequired' in outcome!).toBe(needsAuth);
+    expect(new Uint8Array((await getCache(cacheKey('dropbox', src.fileId)))!.bytes)).toEqual(new Uint8Array(pending.bytes));
+  } finally { revision.mockRestore(); }
+});
+
+test('a save whose upload needs sign-in reports pending and authRequired', async () => {
+  const { p, d, src, id } = await opened('save-auth-required');
+  d.vault.updateEntry(id, { UserName: 'unsent' });
+  const upload = vi.spyOn(p, 'upload').mockRejectedValue(new Error('authRequired'));
+  try {
+    expect(await saveCloud(src, d)).toMatchObject({ pendingUpload: true, authRequired: true });
+  } finally { upload.mockRestore(); }
+});
+
 test('retry queued behind an upload reads the committed clean cache and performs no duplicate upload', async () => {
   const { p, d, src, id } = await opened('retry-after-save');
   d.vault.updateEntry(id, { UserName: 'saved' });
