@@ -1,10 +1,13 @@
 import type { CloudProvider, RemoteFile, UploadResult } from './cloudProvider';
+import { CloudPermanentError } from './cloudErrors';
+import type { SyncProblem } from '../../shared/syncProblem';
 
 interface Stored { name: string; bytes: ArrayBuffer; rev: string }
 
 export class FakeCloudProvider implements CloudProvider {
   readonly id: 'dropbox' | 'gdrive';
   private files = new Map<string, Stored>();
+  private broken = new Map<string, SyncProblem>();
   private offline = false;
   private forceConflict = false;
   private revCounter = 0;
@@ -15,15 +18,20 @@ export class FakeCloudProvider implements CloudProvider {
   // ---- test controls ----
   setFile(fileId: string, name: string, bytes: ArrayBuffer, rev: string): void {
     this.files.set(fileId, { name, bytes, rev });
+    this.broken.delete(fileId);
   }
   setRevision(fileId: string, rev: string): void {
     const f = this.files.get(fileId); if (f) f.rev = rev;
   }
   failNextUploadWithConflict(): void { this.forceConflict = true; }
   setOffline(offline: boolean): void { this.offline = offline; }
+  removeFile(fileId: string): void { this.broken.set(fileId, 'remoteMissing'); }
+  revokeAccess(fileId: string): void { this.broken.set(fileId, 'accessDenied'); }
 
   private guard() { if (this.offline) throw new Error('offline'); }
   private get(fileId: string): Stored {
+    const problem = this.broken.get(fileId);
+    if (problem) throw new CloudPermanentError(problem);
     const f = this.files.get(fileId);
     if (!f) throw new Error(`no such file: ${fileId}`);
     return f;

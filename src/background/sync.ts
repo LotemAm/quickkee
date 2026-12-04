@@ -1,5 +1,7 @@
-import type { Vault } from './vault';
+import { isInvalidKey, type Vault } from './vault';
 import { isAuthRequiredError, type CloudProvider } from './sources/cloudProvider';
+import { CloudPermanentError } from './sources/cloudErrors';
+import type { SyncProblem } from '../shared/syncProblem';
 import type { CloudFileSource } from '../shared/dbSource';
 import { cacheKey, getCache, putCache, type CacheRecord } from './cache';
 import { queueCloud } from './syncQueue';
@@ -16,13 +18,26 @@ export interface SyncDeps {
   onOpened?: (session: number) => void;
 }
 
-export interface OpenOutcome { basedOnRev: string; merged: boolean; offline: boolean }
+export interface OpenOutcome { basedOnRev: string; merged: boolean; offline: boolean; problem?: SyncProblem }
 export interface SaveOutcome {
   basedOnRev: string;
   merged: boolean;
   pendingUpload: boolean;
   /** Set only when the provider needs the user to sign in again. */
   authRequired?: true;
+  /** Set when retrying cannot upload the pending edits. */
+  problem?: SyncProblem;
+}
+
+// Worker memory only: after a restart the first attempt detects the problem again.
+const problems = new Map<string, SyncProblem>();
+export function getSyncProblem(key: string): SyncProblem | undefined { return problems.get(key); }
+function setProblem(key: string, problem: SyncProblem): void { problems.set(key, problem); }
+function clearProblem(key: string): void { problems.delete(key); }
+
+/** InvalidKey means a re-keyed remote only when it comes from remote bytes, never from a local open. */
+function classify(e: unknown): SyncProblem | null {
+  return e instanceof CloudPermanentError ? e.problem : isInvalidKey(e) ? 'remoteUndecryptable' : null;
 }
 
 interface Operation {
@@ -85,17 +100,22 @@ export function openCloud(
   };
   return queueCloud(deps.vault, async () => {
     guardOpen();
+    clearProblem(requested.key);
     const cache = await getCache(requested.key);
     guardOpen();
     let remoteRev: string;
     let offline = false;
+    let problem: SyncProblem | null = null;
     try {
       remoteRev = await requested.provider.getRevision(requested.fileId);
-    } catch {
+    } catch (e) {
       guardOpen();
-      if (!cache) throw new Error('offlineNoCache');
+      problem = classify(e);
+      // Without a cache there is nothing to open; a permanent failure says why.
+      if (!cache) throw problem ? e : new Error('offlineNoCache');
       remoteRev = cache.basedOnRev;
-      offline = true;
+      if (problem) setProblem(requested.key, problem);
+      else offline = true;
     }
     guardOpen();
     let bytes = cache?.bytes;
@@ -133,7 +153,7 @@ export function openCloud(
       // Non-router callers adopt directly. Router callers bind source, timer and status here.
       const session = deps.commitOpen ? deps.commitOpen(adopt) : adopt();
       deps.onOpened?.(session);
-      return { basedOnRev: rev, merged: !!remoteBytes, offline };
+      return { basedOnRev: rev, merged: !!remoteBytes, offline, ...(problem ? { problem } : {}) };
     } finally { prepared.discard(); }
   });
 }
@@ -155,6 +175,9 @@ export function retryPending(src: CloudFileSource, deps: SyncDeps): Promise<Save
   const requested = operation(src, deps);
   return queueCloud(deps.vault, async () => {
     guard(requested);
+    // Retrying cannot fix a known problem: stay off the network until a save or a new open.
+    const problem = problems.get(requested.key);
+    if (problem) return { basedOnRev: src.basedOnRev, merged: false, pendingUpload: true, problem };
     const cache = await getCache(requested.key);
     guard(requested);
     if (!cache?.pendingUpload) return null;
@@ -176,6 +199,7 @@ async function pushOrMerge(op: Operation, snapshot: Snapshot): Promise<SaveOutco
         await writeCache(op, snapshot, res.rev, false);
         guard(op);
         op.src.basedOnRev = res.rev;
+        clearProblem(op.key);
         return { basedOnRev: res.rev, merged: false, pendingUpload: false };
       }
     }
@@ -192,10 +216,16 @@ async function pushOrMerge(op: Operation, snapshot: Snapshot): Promise<SaveOutco
     await writeCache(op, merged, rev, !res.ok);
     guard(op);
     op.src.basedOnRev = rev;
+    clearProblem(op.key);
     return { basedOnRev: rev, merged: true, pendingUpload: !res.ok };
   } catch (e) {
     // Cancellation must reject, even when the provider rejects after a lock/source change.
     guard(op);
+    const problem = classify(e);
+    if (problem) {
+      setProblem(op.key, problem);
+      return { basedOnRev: snapshot.baseRev, merged: false, pendingUpload: true, problem };
+    }
     return { basedOnRev: snapshot.baseRev, merged: false, pendingUpload: true,
       ...(isAuthRequiredError(e) ? { authRequired: true as const } : {}) };
   }

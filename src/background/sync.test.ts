@@ -2,8 +2,9 @@
 import 'fake-indexeddb/auto';
 import { Vault } from './vault';
 import { FakeCloudProvider } from './sources/fakeCloudProvider';
+import { CloudPermanentError } from './sources/cloudErrors';
 import { cacheKey, getCache, putCache } from './cache';
-import { openCloud, saveCloud, retryPending, type SyncDeps } from './sync';
+import { openCloud, saveCloud, retryPending, getSyncProblem, type SyncDeps } from './sync';
 import type { CloudFileSource } from '../shared/dbSource';
 import { registerArgon2 } from './crypto';
 import { readFileSync } from 'node:fs';
@@ -909,4 +910,115 @@ test.each(['save', 'retry'] as const)('%s queued behind an open cannot acknowled
     expect(d.vault.getEntry(id)?.username).toBe('new unsaved'); expect(d.vault.dirty).toBe(true);
     expect(p.uploads).toHaveLength(0); expect((await getCache(cacheKey('dropbox', src.fileId)))?.pendingUpload).toBe(true);
   } finally { gate.resolve(); await Promise.allSettled([opening, queued]); hold.mockRestore(); }
+});
+
+// Permanent failures: classified once, then no background provider traffic.
+
+async function pendingRecord(src: CloudFileSource) {
+  return (await getCache(cacheKey(src.provider, src.fileId)))!;
+}
+
+async function retryThreeTimes(p: FakeCloudProvider, src: CloudFileSource, d: SyncDeps, problem: string) {
+  const revision = vi.spyOn(p, 'getRevision');
+  const download = vi.spyOn(p, 'download');
+  const upload = vi.spyOn(p, 'upload');
+  for (let i = 0; i < 3; i++)
+    expect(await retryPending(src, d)).toMatchObject({ pendingUpload: true, problem });
+  expect(revision).not.toHaveBeenCalled();
+  expect(download).not.toHaveBeenCalled();
+  expect(upload).not.toHaveBeenCalled();
+  vi.restoreAllMocks();
+}
+
+test.each([
+  ['removeFile', 'remoteMissing'],
+  ['revokeAccess', 'accessDenied'],
+] as const)('permanent: %s makes save report %s and stops retries', async (control, problem) => {
+  const { p, d, src, id } = await opened(`permanent-${problem}`);
+  d.vault.updateEntry(id, { UserName: 'only-here' });
+  p[control](src.fileId);
+  expect(await saveCloud(src, d)).toEqual({ basedOnRev: 'r1', merged: false, pendingUpload: true, problem });
+  expect(getSyncProblem(cacheKey(src.provider, src.fileId))).toBe(problem);
+  const cache = await pendingRecord(src);
+  expect(cache.pendingUpload).toBe(true);
+  const kept = new Vault(); await kept.open(cache.bytes, PW, null);
+  expect(kept.getEntry(id)?.username).toBe('only-here');
+  await retryThreeTimes(p, src, d, problem);
+});
+
+test('permanent: a re-keyed remote is downloaded once, never again by retries', async () => {
+  const { p, d, src, id } = await opened('permanent-rekeyed');
+  d.vault.updateEntry(id, { UserName: 'only-here' });
+  p.setFile(src.fileId, 'vault.kdbx', await Vault.createEmpty('another password', null), 'r2');
+  const download = vi.spyOn(p, 'download');
+  expect(await saveCloud(src, d)).toMatchObject({ pendingUpload: true, problem: 'remoteUndecryptable' });
+  expect(download).toHaveBeenCalledTimes(1);
+  expect((await pendingRecord(src)).pendingUpload).toBe(true);
+  for (let i = 0; i < 3; i++)
+    expect(await retryPending(src, d)).toMatchObject({ pendingUpload: true, problem: 'remoteUndecryptable' });
+  expect(download).toHaveBeenCalledTimes(1);
+  expect(p.uploads).toHaveLength(0);
+});
+
+test('permanent: a transient failure is not a problem and is still retried', async () => {
+  const { p, d, src, id } = await opened('transient-retried');
+  d.vault.updateEntry(id, { UserName: 'later' });
+  p.setOffline(true);
+  const out = await saveCloud(src, d);
+  expect(out.pendingUpload).toBe(true);
+  expect(out).not.toHaveProperty('problem');
+  expect(getSyncProblem(cacheKey(src.provider, src.fileId))).toBeUndefined();
+  p.setOffline(false);
+  expect(await retryPending(src, d)).toMatchObject({ pendingUpload: false });
+  await expectSaved(p, src, id, 'later');
+});
+
+test('permanent: an explicit save retries after a problem and clears it on success', async () => {
+  const { p, d, src, id } = await opened('permanent-recovers');
+  d.vault.updateEntry(id, { UserName: 'recovered' });
+  p.removeFile(src.fileId);
+  expect(await saveCloud(src, d)).toMatchObject({ problem: 'remoteMissing' });
+  p.setFile(src.fileId, 'vault.kdbx', baseBytes(), 'r1');
+  const out = await saveCloud(src, d);
+  expect(out.pendingUpload).toBe(false);
+  expect(out).not.toHaveProperty('problem');
+  expect(getSyncProblem(cacheKey(src.provider, src.fileId))).toBeUndefined();
+  await expectSaved(p, src, id, 'recovered');
+});
+
+test('permanent: open with a deleted remote uses the cache and says why', async () => {
+  const { p, src } = await opened('permanent-open');
+  p.removeFile(src.fileId);
+  const d = deps(p);
+  const out = await openCloud(src, d, PW, null);
+  expect(out).toMatchObject({ basedOnRev: 'r1', offline: false, problem: 'remoteMissing' });
+  expect(d.vault.isOpen()).toBe(true);
+  expect(getSyncProblem(cacheKey(src.provider, src.fileId))).toBe('remoteMissing');
+  // A new open tries again and forgets the problem once the file is back.
+  p.setFile(src.fileId, 'vault.kdbx', baseBytes(), 'r1');
+  expect(await openCloud(src, d, PW, null)).not.toHaveProperty('problem');
+  expect(getSyncProblem(cacheKey(src.provider, src.fileId))).toBeUndefined();
+});
+
+test('permanent: open with a deleted remote and no cache rejects', async () => {
+  const p = new FakeCloudProvider(); p.removeFile('permanent-no-cache');
+  const d = deps(p);
+  await expect(openCloud(source('permanent-no-cache', 'r1'), d, PW, null)).rejects.toThrow('remoteMissing');
+  expect(d.vault.isOpen()).toBe(false);
+});
+
+test('permanent: lock during a failing request still cancels and records nothing', async () => {
+  const { p, d, src, id } = await opened('permanent-stale');
+  d.vault.updateEntry(id, { UserName: 'old-session' });
+  const gate = Promise.withResolvers<void>(); const started = Promise.withResolvers<void>();
+  const hold = vi.spyOn(p, 'getRevision').mockImplementationOnce(async () => {
+    started.resolve(); await gate.promise; throw new CloudPermanentError('remoteMissing');
+  });
+  const work = saveCloud(src, d);
+  try {
+    await started.promise;
+    d.vault.lock();
+    const rejected = expect(work).rejects.toThrow('staleSession'); gate.resolve(); await rejected;
+    expect(getSyncProblem(cacheKey(src.provider, src.fileId))).toBeUndefined();
+  } finally { gate.resolve(); await Promise.allSettled([work]); hold.mockRestore(); }
 });

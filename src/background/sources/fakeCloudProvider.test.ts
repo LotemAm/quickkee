@@ -59,3 +59,16 @@ test('createFile returns a new file that can be downloaded', async () => {
   expect(created).toMatchObject({ fileId: expect.any(String), name: 'new.kdbx', rev: expect.any(String) });
   expect(new Uint8Array((await p.download(created.fileId)).bytes)).toEqual(new Uint8Array([9]));
 });
+
+test.each([
+  ['removeFile', 'remoteMissing'],
+  ['revokeAccess', 'accessDenied'],
+] as const)('%s fails file calls with %s until the file is set again', async (control, problem) => {
+  const p = new FakeCloudProvider();
+  p.setFile('f1', 'a.kdbx', buf(1), 'r1');
+  p[control]('f1');
+  for (const call of [() => p.getRevision('f1'), () => p.download('f1'), () => p.upload('f1', buf(2), 'r1')])
+    await expect(call()).rejects.toMatchObject({ name: 'CloudPermanentError', problem });
+  p.setFile('f1', 'a.kdbx', buf(1), 'r1');
+  expect(await p.getRevision('f1')).toBe('r1');
+});
