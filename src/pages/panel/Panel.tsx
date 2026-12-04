@@ -5,7 +5,7 @@ import { Save, Loader2, FolderClosed, FolderOpen, FileText, CreditCard, X, Lock,
 import { useStatus } from '../../shared/useStatus';
 import { useSessionLifetime } from '../../shared/useSessionLifetime';
 import { useVaultActivity } from '../../shared/useVaultActivity';
-import { UnlockScreen } from '../../shared/UnlockScreen';
+import { LockedView } from '../../shared/LockedView';
 import { StatusPending } from '../../shared/StatusPending';
 import { sendToSW } from '../../shared/messages';
 import { SYNC_PROBLEM_TEXT, type SyncProblem } from '../../shared/syncProblem';
@@ -147,7 +147,7 @@ export function Panel() {
     </div>);
   if (locked) return (
     <div className="min-h-screen flex flex-col justify-center" style={{ background: 'var(--bg)' }}>
-      <UnlockScreen onUnlocked={notice => {
+      <LockedView onUnlocked={notice => {
         setUnlockNotice(notice ?? '');
         void refresh();
       }} />

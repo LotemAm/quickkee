@@ -4,9 +4,12 @@ import type { Request } from '../../shared/messages';
 import type { EntryView, TreeNode } from '../../shared/entry';
 import type { TotpImportAssignment, TotpImportResult } from '../../shared/totpImport';
 
-const mocks = vi.hoisted(() => ({ send: vi.fn(), decode: vi.fn(), parse: vi.fn(), unlockRender: vi.fn() }));
+const mocks = vi.hoisted(() => ({ send: vi.fn(), decode: vi.fn(), parse: vi.fn(), unlockRender: vi.fn(), unlockFactory: vi.fn() }));
 vi.mock('../../shared/messages', () => ({ sendToSW: mocks.send }));
-vi.mock('../../shared/UnlockScreen', () => ({ UnlockScreen: () => { mocks.unlockRender(); return <button>Unlock</button>; } }));
+vi.mock('../../shared/UnlockScreen', () => {
+  mocks.unlockFactory();
+  return { UnlockScreen: () => { mocks.unlockRender(); return <button>Unlock</button>; } };
+});
 vi.mock('../../shared/settings', () => ({ loadSettings: async () => ({ theme: 'system', clipboardClearSeconds: 30,
   pwgen: { length: 20, lower: true, upper: true, digits: true, symbols: true } }) }));
 vi.mock('../../shared/theme', () => ({ applyTheme: vi.fn() }));
@@ -67,13 +70,18 @@ test('shows the pending shell until the first snapshot and never mounts UnlockSc
   await screen.findByRole('button', { name: /Private login/ });
   expect(screen.queryByTestId('status-pending')).not.toBeInTheDocument();
   expect(mocks.unlockRender).not.toHaveBeenCalled();
+  // First test in this file: the lazy unlock chunk is requested only for a locked vault.
+  expect(mocks.unlockFactory).not.toHaveBeenCalled();
 });
 
-test('a locked first snapshot replaces the pending shell with UnlockScreen', () => {
+test('a locked first snapshot keeps the pending shell until UnlockScreen can render', async () => {
   render(<Panel />);
   transition(true);
+  // The unlock chunk is still loading: the same neutral shell stays, never a blank frame.
+  expect(screen.getByTestId('status-pending')).toBeInTheDocument();
+  expect(await screen.findByRole('button', { name: 'Unlock' })).toBeVisible();
   expect(screen.queryByTestId('status-pending')).not.toBeInTheDocument();
-  expect(screen.getByRole('button', { name: 'Unlock' })).toBeVisible();
+  expect(mocks.unlockFactory).toHaveBeenCalledOnce();
 });
 
 test.each(['lock', 'disconnect'])('%s removes revealed password, TOTP and editor state', async reason => {
@@ -88,7 +96,7 @@ test.each(['lock', 'disconnect'])('%s removes revealed password, TOTP and editor
   expect(screen.getByLabelText('Notes', { exact: true })).toHaveValue('Private notes\nsecond line');
   fireEvent.change(screen.getByLabelText('Notes', { exact: true }), { target: { value: 'Private unsaved Notes' } });
   if (reason === 'lock') transition(true, 2); else act(() => onDisconnect.fire());
-  expect(screen.getByRole('button', { name: 'Unlock' })).toBeVisible();
+  expect(await screen.findByRole('button', { name: 'Unlock' })).toBeVisible();
   expect(screen.queryByDisplayValue('private-password')).not.toBeInTheDocument();
   expect(screen.queryByLabelText('TOTP setup key or URI')).not.toBeInTheDocument();
   expect(screen.queryByLabelText('Notes', { exact: true })).not.toBeInTheDocument();
@@ -122,7 +130,7 @@ test.each([
   const before = mocks.send.mock.calls.length;
   if (reason === 'lock') transition(true, 2); else act(() => onDisconnect.fire());
   await act(async () => { late.resolve(phase === 'load' ? { ok: true, notes: 'Late secret\r\nnotes' } : { ok: true }); });
-  expect(screen.getByRole('button', { name: 'Unlock' })).toBeVisible();
+  expect(await screen.findByRole('button', { name: 'Unlock' })).toBeVisible();
   expect(screen.queryByLabelText('Notes', { exact: true })).not.toBeInTheDocument();
   expect(screen.queryByDisplayValue('Late secret\nnotes')).not.toBeInTheDocument();
   expect(mocks.send.mock.calls).toHaveLength(before);

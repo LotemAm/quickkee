@@ -3,7 +3,7 @@ import { Search, Settings, Cloud, CloudOff, RefreshCw, PanelRight, Lock, Plus, X
 import { useStatus } from '../../shared/useStatus';
 import { useSessionLifetime } from '../../shared/useSessionLifetime';
 import { useVaultActivity } from '../../shared/useVaultActivity';
-import { UnlockScreen } from '../../shared/UnlockScreen';
+import { LockedView } from '../../shared/LockedView';
 import { StatusPending } from '../../shared/StatusPending';
 import { sendToSW } from '../../shared/messages';
 import { SYNC_PROBLEM_TEXT, type SyncProblem } from '../../shared/syncProblem';
@@ -35,7 +35,7 @@ export function Popup() {
   const [unlockNotice, setUnlockNotice] = useState('');
   useEffect(() => { void loadSettings().then(s => applyTheme(s.theme)); }, []);
   if (!known) return <StatusPending />;
-  if (locked || !sessionKey) return <UnlockScreen onUnlocked={notice => {
+  if (locked || !sessionKey) return <LockedView onUnlocked={notice => {
     setUnlockNotice(notice ?? '');
     void refresh();
   }} />;

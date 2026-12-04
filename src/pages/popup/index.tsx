@@ -4,6 +4,7 @@ import { createRoot } from 'react-dom/client';
 import '@pages/popup/index.css';
 import '@assets/styles/tailwind.css';
 import { Popup } from '@pages/popup/Popup';
+import { preloadLockedView } from '../../shared/LockedView';
 
 function init() {
   const rootContainer = document.querySelector("#__root");
@@ -12,4 +13,5 @@ function init() {
   root.render(<Popup />);
 }
 
+preloadLockedView();
 init();

@@ -4,9 +4,12 @@ import type { Request } from '../../shared/messages';
 import type { EntryView, TreeNode } from '../../shared/entry';
 import type { ScannedPageTotp } from './scanVisibleTabForTotp';
 
-const mocks = vi.hoisted(() => ({ send: vi.fn(), scan: vi.fn(), writeDraft: vi.fn(), clearDraft: vi.fn(), copy: vi.fn(), unlockRender: vi.fn() }));
+const mocks = vi.hoisted(() => ({ send: vi.fn(), scan: vi.fn(), writeDraft: vi.fn(), clearDraft: vi.fn(), copy: vi.fn(), unlockRender: vi.fn(), unlockFactory: vi.fn() }));
 vi.mock('../../shared/messages', () => ({ sendToSW: mocks.send }));
-vi.mock('../../shared/UnlockScreen', () => ({ UnlockScreen: () => { mocks.unlockRender(); return <button>Unlock</button>; } }));
+vi.mock('../../shared/UnlockScreen', () => {
+  mocks.unlockFactory();
+  return { UnlockScreen: () => { mocks.unlockRender(); return <button>Unlock</button>; } };
+});
 vi.mock('../../shared/settings', () => ({ loadSettings: async () => ({ theme: 'system', clipboardClearSeconds: 30,
   pwgen: { length: 20, lower: true, upper: true, digits: true, symbols: true } }) }));
 vi.mock('../../shared/theme', () => ({ applyTheme: vi.fn() }));
@@ -74,13 +77,18 @@ test('shows the pending shell until the first snapshot and never mounts UnlockSc
   await screen.findByText('Private login');
   expect(screen.queryByTestId('status-pending')).not.toBeInTheDocument();
   expect(mocks.unlockRender).not.toHaveBeenCalled();
+  // First test in this file: the lazy unlock chunk is requested only for a locked vault.
+  expect(mocks.unlockFactory).not.toHaveBeenCalled();
 });
 
-test('a locked first snapshot replaces the pending shell with UnlockScreen', () => {
+test('a locked first snapshot keeps the pending shell until UnlockScreen can render', async () => {
   render(<Popup />);
   transition(true);
+  // The unlock chunk is still loading: the same neutral shell stays, never a blank frame.
+  expect(screen.getByTestId('status-pending')).toBeInTheDocument();
+  expect(await screen.findByRole('button', { name: 'Unlock' })).toBeVisible();
   expect(screen.queryByTestId('status-pending')).not.toBeInTheDocument();
-  expect(screen.getByRole('button', { name: 'Unlock' })).toBeVisible();
+  expect(mocks.unlockFactory).toHaveBeenCalledOnce();
 });
 
 test.each(['lock', 'disconnect'])('%s unmounts visible TOTP, entries and search state', async reason => {
@@ -91,7 +99,7 @@ test.each(['lock', 'disconnect'])('%s unmounts visible TOTP, entries and search 
   fireEvent.change(screen.getByPlaceholderText('Search…'), { target: { value: 'private' } });
   if (reason === 'lock') transition(true, 2);
   else act(() => onDisconnect.fire());
-  expect(screen.getByRole('button', { name: 'Unlock' })).toBeVisible();
+  expect(await screen.findByRole('button', { name: 'Unlock' })).toBeVisible();
   expect(screen.queryByText('123456')).not.toBeInTheDocument();
   expect(screen.queryByText('Private login')).not.toBeInTheDocument();
   expect(screen.queryByPlaceholderText('Search…')).not.toBeInTheDocument();
@@ -115,7 +123,7 @@ test.each(['lock', 'disconnect', 'replacement'])('%s invalidates a pending searc
   expect(screen.queryByText('STALE FIELD')).not.toBeInTheDocument();
   expect(screen.queryByText('Loading entry details…')).not.toBeInTheDocument();
   if (reason === 'disconnect') {
-    expect(screen.getByRole('button', { name: 'Unlock' })).toBeVisible();
+    expect(await screen.findByRole('button', { name: 'Unlock' })).toBeVisible();
     return;
   }
   if (reason === 'lock') transition(false, 3);
@@ -155,7 +163,7 @@ test('lock during scanned-TOTP mutation cancels the helper save and parent refre
   await act(async () => { late.resolve({ ok: true }); });
   expect(mocks.send.mock.calls).toHaveLength(before);
   expect(mocks.send).not.toHaveBeenCalledWith({ type: 'save' });
-  expect(screen.getByRole('button', { name: 'Unlock' })).toBeVisible();
+  expect(await screen.findByRole('button', { name: 'Unlock' })).toBeVisible();
 });
 
 
