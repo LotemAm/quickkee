@@ -15,7 +15,7 @@ import { providerFor, __hasOverride, type ProviderMode } from './cloudRouting';
 import { openCloud, saveCloud, getSyncProblem, type SyncDeps } from '../../background/sync';
 import { getAccessToken, disconnect, DROPBOX_OAUTH, hasStoredRefreshToken } from '../../background/sources/oauth';
 import { disconnectGoogle, getGoogleAccessToken, isGoogleConnected } from '../../background/sources/googleOAuth';
-import { getCache, cacheKey } from '../../background/cache';
+import { getCacheMeta, cacheKey } from '../../background/cache';
 import type { CloudFileSource, DbSource } from '../../shared/dbSource';
 import { generateTotp } from '../../background/totp';
 import type { CredentialCaptureStore, CredentialCaptureRecord } from '../../background/credentialCaptureStore';
@@ -536,7 +536,7 @@ export function makeRouter(ctx: SwContext) {
         let currentSource = ctx.getCurrentSource();
         if (!currentSource || currentSource.kind !== 'cloud')
           return { ok: true, source: currentSource?.kind ?? null, pendingUpload: false, online: ctx.online() };
-        const rec = await getCache(cacheKey(currentSource.provider, currentSource.fileId));
+        const rec = await getCacheMeta(cacheKey(currentSource.provider, currentSource.fileId));
         // Re-read live state after the await: the pre-extraction code closed directly over
         // the mutable module-level `currentSource` and read it fresh at each reference, so a
         // concurrent handler (disconnectCloud/openRemote) mutating it while this await was

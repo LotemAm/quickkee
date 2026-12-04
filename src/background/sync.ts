@@ -3,7 +3,7 @@ import { isAuthRequiredError, type CloudProvider } from './sources/cloudProvider
 import { CloudPermanentError } from './sources/cloudErrors';
 import type { SyncProblem } from '../shared/syncProblem';
 import type { CloudFileSource } from '../shared/dbSource';
-import { cacheKey, getCache, putCache, type CacheRecord } from './cache';
+import { cacheKey, getCache, getCacheMeta, putCache, putCacheMeta } from './cache';
 import { queueCloud } from './syncQueue';
 
 export interface SyncDeps {
@@ -54,6 +54,8 @@ interface Snapshot {
   readonly baseRev: string;
   /** Only a newly serialized live snapshot can acknowledge live mutations. */
   readonly mutationVersion?: number;
+  /** These exact bytes are already cached: later writes for them only touch metadata. */
+  persisted?: boolean;
 }
 
 function operation(src: CloudFileSource, deps: SyncDeps): Operation {
@@ -73,8 +75,12 @@ function guard(op: Operation): void {
 
 async function writeCache(op: Operation, snapshot: Snapshot, basedOnRev: string, pendingUpload: boolean): Promise<void> {
   guard(op);
-  const rec: CacheRecord = { bytes: snapshot.bytes, basedOnRev, lastSyncedAt: Date.now(), pendingUpload };
-  await putCache(op.key, rec);
+  const meta = { basedOnRev, lastSyncedAt: Date.now(), pendingUpload };
+  if (snapshot.persisted) await putCacheMeta(op.key, meta);
+  else {
+    await putCache(op.key, { bytes: snapshot.bytes, ...meta });
+    snapshot.persisted = true;
+  }
   guard(op);
   if (snapshot.mutationVersion !== undefined)
     op.deps.vault.acknowledgeCached(op.session, snapshot.mutationVersion);
@@ -178,11 +184,15 @@ export function retryPending(src: CloudFileSource, deps: SyncDeps): Promise<Save
     // Retrying cannot fix a known problem: stay off the network until a save or a new open.
     const problem = problems.get(requested.key);
     if (problem) return { basedOnRev: src.basedOnRev, merged: false, pendingUpload: true, problem };
+    const meta = await getCacheMeta(requested.key);
+    guard(requested);
+    if (!meta?.pendingUpload) return null;
+    if (!deps.online()) return { basedOnRev: meta.basedOnRev, merged: false, pendingUpload: true };
+    // Only an upload needs the bytes.
     const cache = await getCache(requested.key);
     guard(requested);
-    if (!cache?.pendingUpload) return null;
-    if (!deps.online()) return { basedOnRev: cache.basedOnRev, merged: false, pendingUpload: true };
-    return pushOrMerge(requested, { bytes: cache.bytes, baseRev: cache.basedOnRev });
+    if (!cache) return null;
+    return pushOrMerge(requested, { bytes: cache.bytes, baseRev: cache.basedOnRev, persisted: true });
   });
 }
 

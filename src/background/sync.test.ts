@@ -4,6 +4,7 @@ import { Vault } from './vault';
 import { FakeCloudProvider } from './sources/fakeCloudProvider';
 import { CloudPermanentError } from './sources/cloudErrors';
 import { cacheKey, getCache, putCache } from './cache';
+import { tx } from './idb';
 import { openCloud, saveCloud, retryPending, getSyncProblem, type SyncDeps } from './sync';
 import type { CloudFileSource } from '../shared/dbSource';
 import { registerArgon2 } from './crypto';
@@ -1021,4 +1022,75 @@ test('permanent: lock during a failing request still cancels and records nothing
     const rejected = expect(work).rejects.toThrow('staleSession'); gate.resolve(); await rejected;
     expect(getSyncProblem(cacheKey(src.provider, src.fileId))).toBeUndefined();
   } finally { gate.resolve(); await Promise.allSettled([work]); hold.mockRestore(); }
+});
+
+describe('vault bytes are written only when they change', () => {
+  afterEach(() => { vi.restoreAllMocks(); });
+
+  const spyPut = () => vi.spyOn(IDBObjectStore.prototype, 'put');
+  const values = (put: ReturnType<typeof spyPut>) => put.mock.calls.map(call => call[0] as object);
+  const blobPuts = (put: ReturnType<typeof spyPut>) => values(put).filter(v => 'bytes' in v);
+  const metaPuts = (put: ReturnType<typeof spyPut>) => values(put).filter(v => !('bytes' in v));
+
+  test('clean save: one blob write, then a metadata-only acknowledgement', async () => {
+    const { p, d, src, id } = await opened('writes-clean');
+    d.vault.updateEntry(id, { UserName: 'once' });
+    const put = spyPut();
+    await saveCloud(src, d);
+    expect(blobPuts(put)).toHaveLength(1);
+    // The first accompanies the blob (pending); the second only marks it uploaded.
+    expect(metaPuts(put)).toMatchObject([{ pendingUpload: true, basedOnRev: 'r1' }, { pendingUpload: false }]);
+    await expectSaved(p, src, id, 'once');
+    const cache = (await getCache(cacheKey('dropbox', src.fileId)))!;
+    expect(new Uint8Array(cache.bytes)).toEqual(new Uint8Array(p.uploads.at(-1)!.bytes));
+  });
+
+  test('merge save: the local snapshot and the merged snapshot are both written', async () => {
+    const { p, d, src, id } = await opened('writes-merge');
+    d.vault.updateEntry(id, { UserName: 'local' });
+    p.setFile(src.fileId, 'vault.kdbx', await freshRemoteBytes(v => {
+      v.createEntry(v.getTree().groupId, { Title: 'Remote', URL: 'https://remote.example' });
+    }), 'r2');
+    const put = spyPut();
+    expect(await saveCloud(src, d)).toMatchObject({ merged: true, pendingUpload: false });
+    expect(blobPuts(put)).toHaveLength(2);
+    await expectSaved(p, src, id, 'local');
+  });
+
+  test('offline save writes the blob once; the later retry writes metadata only', async () => {
+    const { p, d, src, id } = await opened('writes-offline');
+    d.vault.updateEntry(id, { UserName: 'later' });
+    const put = spyPut();
+    await saveCloud(src, { ...d, online: () => false });
+    expect(blobPuts(put)).toHaveLength(1);
+    expect((await getCache(cacheKey('dropbox', src.fileId)))?.pendingUpload).toBe(true);
+    put.mockClear();
+    expect(await retryPending(src, d)).toMatchObject({ pendingUpload: false });
+    expect(blobPuts(put)).toHaveLength(0);
+    expect(metaPuts(put)).toMatchObject([{ pendingUpload: false }]);
+    await expectSaved(p, src, id, 'later');
+  });
+
+  test('retry with nothing pending reads no blob', async () => {
+    const { p, d, src } = await opened('reads-clean');
+    const get = vi.spyOn(IDBObjectStore.prototype, 'get');
+    expect(await retryPending(src, d)).toBeNull();
+    expect(get).toHaveBeenCalled();
+    expect(get.mock.calls.map(call => call[0])).not.toContain(cacheKey('dropbox', src.fileId));
+    expect(p.uploads).toHaveLength(0);
+  });
+
+  test('a pending upload stored by an older install is still uploaded', async () => {
+    const fileId = 'legacy-pending'; const key = cacheKey('dropbox', fileId);
+    const bytes = await freshRemoteBytes(v => {
+      v.updateEntry(v.entriesForUrl('https://github.com')[0].id, { UserName: 'unsynced' });
+    });
+    await tx('cache', 'readwrite', s => s.put({ bytes, basedOnRev: 'r1', lastSyncedAt: 5, pendingUpload: true }, key));
+    const p = new FakeCloudProvider(); p.setFile(fileId, 'vault.kdbx', baseBytes(), 'r1');
+    const src = source(fileId, 'r1');
+    expect(await retryPending(src, deps(p, false))).toMatchObject({ basedOnRev: 'r1', pendingUpload: true });
+    expect(await retryPending(src, deps(p))).toMatchObject({ pendingUpload: false });
+    expect(new Uint8Array(p.uploads[0].bytes)).toEqual(new Uint8Array(bytes));
+    expect(await getCache(key)).toMatchObject({ basedOnRev: src.basedOnRev, pendingUpload: false });
+  });
 });

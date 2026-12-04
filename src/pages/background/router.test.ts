@@ -44,6 +44,7 @@ vi.mock('../../shared/settings', () => ({
 }));
 vi.mock('../../background/cache', () => ({
   getCache: vi.fn(),
+  getCacheMeta: vi.fn(),
   putCache: vi.fn(),
   cacheKey: (provider: string, fileId: string) => `${provider}:${fileId}`,
 }));
@@ -68,7 +69,8 @@ import {
   loadStagedHandle, saveHandle, saveKeyHandle, clearKeyHandle, clearStagedHandles, saveLastCloud, clearLastCloud,
 } from '../../background/fileHandle';
 import { loadSettings } from '../../shared/settings';
-import { getCache, putCache, cacheKey, type CacheRecord } from '../../background/cache';
+import { getCache, getCacheMeta, putCache, cacheKey, type SyncMeta } from '../../background/cache';
+import { tx } from '../../background/idb';
 import { openCloud, saveCloud, getSyncProblem, type SyncDeps } from '../../background/sync';
 import type { CloudFileSource } from '../../shared/dbSource';
 import {
@@ -166,6 +168,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   vi.mocked(openCloud).mockReset();
   vi.mocked(getCache).mockReset();
+  vi.mocked(getCacheMeta).mockReset();
   vi.mocked(putCache).mockReset();
   vi.mocked(loadSettings).mockReset().mockResolvedValue(DEFAULT_SETTINGS_STUB);
   chromeMock = {
@@ -1382,28 +1385,28 @@ describe('attachments', () => {
 });
 
 describe('getSyncStatus', () => {
-  test('final response reflects a LIVE re-read of currentSource after the getCache await, not the pre-await snapshot', async () => {
+  test('final response reflects a LIVE re-read of currentSource after the getCacheMeta await, not the pre-await snapshot', async () => {
     // Regression guard: pre-extraction index.ts closed directly over the mutable
     // module-level `currentSource` and re-read it live at every reference. A naive
     // extraction can accidentally snapshot `currentSource` once up front and reuse that
     // stale value for the final response fields, which would change observable behavior
     // if another handler (disconnectCloud/openRemote) mutates currentSource while the
-    // getCache() await is in flight. This test pins the ORIGINAL (live-reference) behavior.
+    // getCacheMeta() await is in flight. This test pins the ORIGINAL (live-reference) behavior.
     const { ctx, handle_ } = makeCtx();
     const dropbox: CloudFileSource = { kind: 'cloud', provider: 'dropbox', fileId: 'f1', basedOnRev: 'r1' };
     ctx.setCurrentSource(dropbox);
 
-    let resolveCache!: (rec: CacheRecord | null) => void;
-    vi.mocked(getCache).mockImplementation(() => new Promise(resolve => { resolveCache = resolve; }));
+    let resolveCache!: (meta: SyncMeta | null) => void;
+    vi.mocked(getCacheMeta).mockImplementation(() => new Promise(resolve => { resolveCache = resolve; }));
 
     const pending = handle_({ type: 'getSyncStatus' });
 
-    // While the getCache() call for the ORIGINAL (dropbox) source is still pending,
+    // While the getCacheMeta() call for the ORIGINAL (dropbox) source is still pending,
     // simulate a concurrent openRemote/disconnectCloud message switching the active source.
     const gdrive: CloudFileSource = { kind: 'cloud', provider: 'gdrive', fileId: 'f2', basedOnRev: 'r2' };
     ctx.setCurrentSource(gdrive);
 
-    resolveCache({ bytes: new ArrayBuffer(0), basedOnRev: 'r1', lastSyncedAt: 111, pendingUpload: true });
+    resolveCache({ basedOnRev: 'r1', lastSyncedAt: 111, pendingUpload: true });
 
     const res = await pending;
     // The cache lookup was keyed off the pre-await (dropbox) source, but the `provider`
@@ -1475,7 +1478,7 @@ describe('cloud reconnect flag', () => {
   test.each([true, false])('getSyncStatus carries needsReconnect only when %s', async needsReconnect => {
     const { ctx, handle_ } = reconnectCtx();
     ctx.needsReconnect = () => needsReconnect;
-    vi.mocked(getCache).mockResolvedValue({ bytes: new ArrayBuffer(0), basedOnRev: 'r1', lastSyncedAt: 5, pendingUpload: true });
+    vi.mocked(getCacheMeta).mockResolvedValue({ basedOnRev: 'r1', lastSyncedAt: 5, pendingUpload: true });
     expect(await handle_({ type: 'getSyncStatus' })).toStrictEqual({
       ok: true, source: 'cloud', provider: 'dropbox', pendingUpload: true, online: true, lastSyncedAt: 5,
       ...(needsReconnect ? { needsReconnect: true } : {}),
@@ -1496,7 +1499,7 @@ describe('permanent cloud problem', () => {
     ctx.setCurrentSource(source);
     ctx.needsReconnect = () => reconnect;
     vi.mocked(getSyncProblem).mockReturnValueOnce(problem);
-    vi.mocked(getCache).mockResolvedValue({ bytes: new ArrayBuffer(0), basedOnRev: 'r1', lastSyncedAt: 5, pendingUpload: true });
+    vi.mocked(getCacheMeta).mockResolvedValue({ basedOnRev: 'r1', lastSyncedAt: 5, pendingUpload: true });
     expect(await handle_({ type: 'getSyncStatus' })).toStrictEqual({
       ok: true, source: 'cloud', provider: 'dropbox', pendingUpload: true, online: true, lastSyncedAt: 5,
       needsReconnect: problem,
@@ -1507,7 +1510,7 @@ describe('permanent cloud problem', () => {
   test('getSyncStatus omits the field without a problem or reconnect flag', async () => {
     const { ctx, handle_ } = makeCtx();
     ctx.setCurrentSource(source);
-    vi.mocked(getCache).mockResolvedValue(null);
+    vi.mocked(getCacheMeta).mockResolvedValue(null);
     expect(await handle_({ type: 'getSyncStatus' })).not.toHaveProperty('needsReconnect');
   });
 
@@ -2176,4 +2179,29 @@ test('invalid creation expiry propagates failure without changing the vault', as
     expect(ctx.vault.mutationVersion).toBe(version);
     expect(ctx.vault.dirty).toBe(false);
   } finally { ctx.autolock.disarm(); }
+});
+
+describe('getSyncStatus reads sync metadata only', () => {
+  test.each(['current', 'legacy'] as const)('%s cache record', async shape => {
+    const realCache = await vi.importActual<typeof import('../../background/cache')>('../../background/cache');
+    vi.mocked(getCache).mockImplementation(realCache.getCache);
+    vi.mocked(getCacheMeta).mockImplementation(realCache.getCacheMeta);
+    const fileId = `status-${shape}`; const key = cacheKey('dropbox', fileId);
+    const record = { bytes: new ArrayBuffer(8), basedOnRev: 'r1', lastSyncedAt: 42, pendingUpload: true };
+    if (shape === 'current') await realCache.putCache(key, record);
+    else await tx('cache', 'readwrite', s => s.put(record, key));
+    const { ctx, handle_ } = makeCtx();
+    ctx.setCurrentSource({ kind: 'cloud', provider: 'dropbox', fileId, basedOnRev: 'r1' });
+    const expected = { ok: true, source: 'cloud', provider: 'dropbox', pendingUpload: true, online: true, lastSyncedAt: 42 };
+    const get = vi.spyOn(IDBObjectStore.prototype, 'get');
+    try {
+      expect(await handle_({ type: 'getSyncStatus' })).toStrictEqual(expected);
+      // A legacy record costs one blob read to migrate; after that, as for a current one, none.
+      if (shape === 'current') expect(get.mock.calls.map(call => call[0])).not.toContain(key);
+      get.mockClear();
+      expect(await handle_({ type: 'getSyncStatus' })).toStrictEqual(expected);
+      expect(get).toHaveBeenCalled();
+      expect(get.mock.calls.map(call => call[0])).not.toContain(key);
+    } finally { get.mockRestore(); }
+  });
 });
