@@ -1,5 +1,6 @@
 import type { CloudProvider, RemoteFile, UploadResult } from './cloudProvider';
 import { getAccessToken, DROPBOX_OAUTH } from './oauth';
+import { CloudPermanentError, dropboxFailure } from './cloudErrors';
 
 const API = 'https://api.dropboxapi.com/2';
 const CONTENT = 'https://content.dropboxapi.com/2';
@@ -67,7 +68,10 @@ export class DropboxProvider implements CloudProvider {
       headers: { ...(await this.authHeader()), 'Content-Type': 'application/json' },
       body: JSON.stringify({ path: fileId }),
     });
-    if (!res.ok) throw new Error('dropboxMetadata');
+    if (!res.ok) {
+      const problem = await dropboxFailure(res);
+      throw problem ? new CloudPermanentError(problem) : new Error('dropboxMetadata');
+    }
     const data = await res.json() as { rev: string };
     return data.rev;
   }
@@ -77,7 +81,10 @@ export class DropboxProvider implements CloudProvider {
       method: 'POST',
       headers: { ...(await this.authHeader()), 'Dropbox-API-Arg': JSON.stringify({ path: fileId }) },
     });
-    if (!res.ok) throw new Error('dropboxDownload');
+    if (!res.ok) {
+      const problem = await dropboxFailure(res);
+      throw problem ? new CloudPermanentError(problem) : new Error('dropboxDownload');
+    }
     const meta = JSON.parse(res.headers.get('Dropbox-API-Result') ?? '{}') as { rev: string };
     const bytes = await res.arrayBuffer();
     return { bytes, rev: meta.rev };
@@ -96,7 +103,10 @@ export class DropboxProvider implements CloudProvider {
       body: bytes,
     });
     if (res.status === 409) return { ok: false, conflict: true };
-    if (!res.ok) throw new Error('dropboxUpload');
+    if (!res.ok) {
+      const problem = await dropboxFailure(res);
+      throw problem ? new CloudPermanentError(problem) : new Error('dropboxUpload');
+    }
     const data = await res.json() as { rev: string };
     return { ok: true, rev: data.rev };
   }

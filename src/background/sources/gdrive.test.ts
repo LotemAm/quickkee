@@ -1,4 +1,5 @@
 import { GDriveProvider } from './gdrive';
+import { CloudPermanentError } from './cloudErrors';
 import { afterEach, vi } from 'vitest';
 
 const token = () => Promise.resolve('TOKEN');
@@ -339,4 +340,55 @@ test('createFile posts multipart metadata and bytes', async () => {
   });
   expect(await new GDriveProvider(token).createFile('new.kdbx', new Uint8Array([7]).buffer))
     .toEqual({ fileId: 'd1', name: 'new.kdbx', rev: 'h1' });
+});
+
+const failure = (status: number, error?: { status?: string; errors?: { reason: string }[] }): Handler => () =>
+  new Response(error === undefined ? 'nope' : JSON.stringify({ error }), { status });
+const reason = (value: string) => ({ errors: [{ reason: value }] });
+
+test.each([
+  [404, undefined, 'remoteMissing'],
+  [403, reason('forbidden'), 'accessDenied'],
+  [403, reason('insufficientFilePermissions'), 'accessDenied'],
+  [403, reason('appNotAuthorizedToFile'), 'accessDenied'],
+])('metadata %s %o is permanent: %s', async (status, body, problem) => {
+  mockSequence(failure(status, body));
+  const error = await new GDriveProvider(token).getRevision('d1').catch((e: unknown) => e);
+  expect(error).toBeInstanceOf(CloudPermanentError);
+  expect(error).toMatchObject({ problem });
+});
+
+test.each([
+  [403, reason('rateLimitExceeded')],
+  [403, reason('userRateLimitExceeded')],
+  [403, reason('dailyLimitExceeded')],
+  [403, reason('storageQuotaExceeded')],
+  [403, { status: 'RESOURCE_EXHAUSTED' }],
+  [403, undefined],
+  [401, undefined],
+  [429, undefined],
+  [500, undefined],
+])('metadata %s %o stays a generic error', async (status, body) => {
+  mockSequence(failure(status, body));
+  const error = await new GDriveProvider(token).getRevision('d1').catch((e: unknown) => e);
+  expect(error).toBeInstanceOf(Error);
+  expect(error).not.toBeInstanceOf(CloudPermanentError);
+});
+
+test('download propagates a missing file from its metadata check without retrying', async () => {
+  mockSequence(failure(404));
+  await expect(new GDriveProvider(token).download('d1'))
+    .rejects.toMatchObject({ name: 'CloudPermanentError', problem: 'remoteMissing' });
+});
+
+test('download classifies a failed media request', async () => {
+  mockSequence(revision('r1'), failure(403, reason('forbidden')));
+  await expect(new GDriveProvider(token).download('d1'))
+    .rejects.toMatchObject({ name: 'CloudPermanentError', problem: 'accessDenied' });
+});
+
+test('upload classifies a failed write', async () => {
+  mockSequence(revision('r1'), failure(404));
+  await expect(new GDriveProvider(token).upload('d1', new ArrayBuffer(1), 'r1'))
+    .rejects.toMatchObject({ name: 'CloudPermanentError', problem: 'remoteMissing' });
 });

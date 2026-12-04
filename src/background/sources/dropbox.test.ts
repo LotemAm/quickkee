@@ -1,4 +1,5 @@
 import { DropboxProvider } from './dropbox';
+import { CloudPermanentError } from './cloudErrors';
 import { afterEach, vi } from 'vitest';
 
 const token = () => Promise.resolve('TOKEN');
@@ -172,4 +173,51 @@ test('createFile uploads a new root file without autorenaming it', async () => {
     return new Response(JSON.stringify({ id: 'id:new', name: 'new.kdbx', rev: 'r1' }), { status: 200 });
   });
   expect(await new DropboxProvider(token).createFile('new.kdbx', bytes)).toEqual({ fileId: 'id:new', name: 'new.kdbx', rev: 'r1' });
+});
+
+const failure = (status: number, errorSummary?: string): Handler => () =>
+  new Response(errorSummary === undefined ? 'nope' : JSON.stringify({ error_summary: errorSummary }), { status });
+
+const calls = {
+  getRevision: (p: DropboxProvider) => p.getRevision('id:1'),
+  download: (p: DropboxProvider) => p.download('id:1'),
+};
+
+describe.each(['getRevision', 'download'] as const)('%s failures', method => {
+  test.each([
+    [409, 'path/not_found/..', 'remoteMissing'],
+    [409, 'path_lookup/not_found/.', 'remoteMissing'],
+    [409, 'path/not_file/..', 'remoteMissing'],
+    [403, undefined, 'accessDenied'],
+  ])('%s %s is permanent: %s', async (status, summary, problem) => {
+    mockFetch(failure(status, summary));
+    const error = await calls[method](new DropboxProvider(token)).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(CloudPermanentError);
+    expect(error).toMatchObject({ problem });
+  });
+
+  test.each([
+    [409, 'path/restricted_content/..'],
+    [409, undefined],
+    [401, undefined],
+    [429, 'too_many_requests/..'],
+    [500, undefined],
+  ])('%s %s stays a generic error', async (status, summary) => {
+    mockFetch(failure(status, summary));
+    const error = await calls[method](new DropboxProvider(token)).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(Error);
+    expect(error).not.toBeInstanceOf(CloudPermanentError);
+  });
+});
+
+test('upload 403 is permanent', async () => {
+  mockFetch(failure(403));
+  await expect(new DropboxProvider(token).upload('id:1', new ArrayBuffer(1), 'r1'))
+    .rejects.toMatchObject({ name: 'CloudPermanentError', problem: 'accessDenied' });
+});
+
+test('upload 409 stays a revision conflict, whatever its summary', async () => {
+  mockFetch(failure(409, 'path/not_found/..'));
+  expect(await new DropboxProvider(token).upload('id:1', new ArrayBuffer(1), 'r1'))
+    .toEqual({ ok: false, conflict: true });
 });

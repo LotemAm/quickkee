@@ -1,5 +1,6 @@
 import type { CloudProvider, RemoteFile, UploadResult } from './cloudProvider';
 import { getGoogleAccessToken } from './googleOAuth';
+import { CloudPermanentError, gdriveFailure } from './cloudErrors';
 
 const API = 'https://www.googleapis.com/drive/v3';
 const UPLOAD = 'https://www.googleapis.com/upload/drive/v3';
@@ -59,7 +60,10 @@ export class GDriveProvider implements CloudProvider {
     const res = await fetch(`${API}/files/${fileId}?fields=headRevisionId`, {
       headers: await this.authHeader(), cache: 'no-store',
     });
-    if (!res.ok) throw new Error('gdriveMetadata');
+    if (!res.ok) {
+      const problem = await gdriveFailure(res);
+      throw problem ? new CloudPermanentError(problem) : new Error('gdriveMetadata');
+    }
     const data = await res.json() as { headRevisionId?: unknown } | null;
     if (typeof data?.headRevisionId !== 'string' || !data.headRevisionId) throw new Error('gdriveMetadata');
     return data.headRevisionId;
@@ -71,7 +75,10 @@ export class GDriveProvider implements CloudProvider {
       const res = await fetch(`${API}/files/${fileId}?alt=media`, {
         headers: await this.authHeader(), cache: 'no-store',
       });
-      if (!res.ok) throw new Error('gdriveDownload');
+      if (!res.ok) {
+        const problem = await gdriveFailure(res);
+        throw problem ? new CloudPermanentError(problem) : new Error('gdriveDownload');
+      }
       const bytes = await res.arrayBuffer();
       const after = await this.getRevision(fileId);
       if (before === after) return { bytes, rev: after };
@@ -92,7 +99,10 @@ export class GDriveProvider implements CloudProvider {
       headers: { ...(await this.authHeader()), 'Content-Type': 'application/octet-stream' },
       body: bytes,
     });
-    if (!res.ok) throw new Error('gdriveUpload');
+    if (!res.ok) {
+      const problem = await gdriveFailure(res);
+      throw problem ? new CloudPermanentError(problem) : new Error('gdriveUpload');
+    }
     const data = await res.json() as { headRevisionId: string };
     return { ok: true, rev: data.headRevisionId };
   }
