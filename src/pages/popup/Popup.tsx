@@ -26,12 +26,6 @@ const CreateFormView = lazyComponent(() => import('./CreateForm'), 'CreateForm')
 const ScannedTotpDialogView = lazyComponent(() => import('./ScannedTotpDialog'), 'ScannedTotpDialog');
 const preloadCreateForm = () => { void CreateFormView.preload(); };
 
-function buildGroupNames(node: TreeNode, map: Map<string, string> = new Map()) {
-  for (const e of node.entries) map.set(e.id, node.name);
-  for (const c of node.children) buildGroupNames(c, map);
-  return map;
-}
-
 export function Popup() {
   const { locked, known, dirty, refresh, sessionKey } = useStatus();
   useVaultActivity(!locked);
@@ -222,7 +216,6 @@ function UnlockedPopup({ dirty, refresh, unlockNotice, sessionKey }: {
   const searchResults = useMemo(() => (searchIndex ? searchEntries(searchIndex, query) : []), [searchIndex, query]);
   const searching = query.length > 0;
   const shown = searching ? searchResults : entries;
-  const groupNames = tree ? buildGroupNames(tree) : new Map<string, string>();
   const scanPageControl = {
     disabled: !isScannablePageUrl(tab?.url),
     scanning,
@@ -286,7 +279,8 @@ function UnlockedPopup({ dirty, refresh, unlockNotice, sessionKey }: {
               <Search size={15} className="absolute left-3 top-1/2 -translate-y-1/2" style={{ color: 'var(--text-muted)' }} />
               <input className="input pl-9" placeholder="Search…" value={q} onChange={e => setQ(e.target.value)} />
             </div>
-            {shown.map(e => tab && <EntryCard key={`${dataRevision}:${searching ? 'search' : 'url'}:${e.id}`} entry={e} tabId={tab.id} onCopy={copy} groupName={groupNames.get(e.id)} />)}
+            {shown.map(e => tab && <EntryCard key={`${dataRevision}:${searching ? 'search' : 'url'}:${e.id}`}
+              entry={e} tabId={tab.id} onCopy={copy} groupName={searchIndex?.groupByEntry.get(e.id)?.path.at(-1)} />)}
             {searching && shown.length === 0 &&
               <div className="empty-state mt-6">No entries match your search.</div>}
             {!searching && entries.length === 0 && CreateForm && tab && rootGroup && tree &&

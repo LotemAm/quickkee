@@ -26,8 +26,18 @@ test('indexes nested groups with node entries first, then children depth-first',
 
 test('an empty tree gives an empty index and no results', () => {
   const index = buildSearchIndex(group('root', []));
-  expect(index).toEqual({ entries: [], haystacks: [] });
+  expect(index).toEqual({ entries: [], haystacks: [], groupByEntry: new Map() });
   expect(searchEntries(index, 'anything')).toEqual([]);
+});
+
+test('uses the containing group ID for filtering and its full path for display only', () => {
+  const index = buildSearchIndex(tree);
+  expect(index.groupByEntry.get('r1')?.path).toEqual(['root']);
+  expect(index.groupByEntry.get('deep1')?.path).toEqual(['root', 'a', 'a-deep']);
+  expect(ids(searchEntries(index, '1', 'a'))).toEqual(['a1']);
+  expect(ids(searchEntries(index, '1', 'a-deep'))).toEqual(['deep1']);
+  expect(ids(searchEntries(index, '1', 'root'))).toEqual(['r1']);
+  expect(searchEntries(index, 'a-deep')).toEqual([]);
 });
 
 const fields = buildSearchIndex(group('root', [

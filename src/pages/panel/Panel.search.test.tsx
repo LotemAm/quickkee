@@ -44,10 +44,13 @@ function entries(prefix: string, count: number): EntrySummary[] {
 
 const tree: TreeNode = {
   groupId: 'root', name: 'Root', entries: [...entries('Entry', 450), ...entries('Special', 3)],
-  children: [{ groupId: 'bulk', name: 'Bulk', children: [], entries: entries('Bulk', 450) }],
+  children: [{
+    groupId: 'bulk', name: 'Bulk', entries: entries('Bulk', 450),
+    children: [{ groupId: 'nested', name: 'Nested', children: [], entries: entries('Nested', 1) }],
+  }],
 };
 
-const rows = () => screen.queryAllByText(/^(Entry|Special|Bulk) \d{4}$/);
+const rows = () => screen.queryAllByText(/^(Entry|Special|Bulk|Nested) \d{4}$/);
 const showMore = () => screen.queryByText(/^Show more \(\d+ hidden\)$/);
 const search = (value: string) =>
   fireEvent.change(screen.getByPlaceholderText('Search all entries…'), { target: { value } });
@@ -68,6 +71,62 @@ beforeEach(() => {
 });
 
 afterEach(() => vi.unstubAllGlobals());
+
+test('search starts across all groups, then follows an explicit folder filter until cleared', async () => {
+  await renderPanel();
+  const bulk = screen.getByRole('button', { name: 'Bulk' });
+  fireEvent.click(bulk);
+  expect(bulk.getAttribute('aria-pressed')).toBe('true');
+  expect(screen.queryByTitle('Root / Bulk')).toBeNull();
+
+  search('0001');
+  expect(bulk.getAttribute('aria-pressed')).toBe('false');
+  expect(rows().map(row => row.textContent)).toEqual(['Entry 0001', 'Special 0001', 'Bulk 0001', 'Nested 0001']);
+  expect(screen.getByText('Nested 0001').closest('button')?.textContent).toContain('Root / Bulk / Nested');
+  expect(screen.getByTitle('Root / Bulk / Nested')).toBeTruthy();
+
+  fireEvent.click(bulk);
+  expect(bulk.getAttribute('aria-pressed')).toBe('true');
+  expect(rows().map(row => row.textContent)).toEqual(['Bulk 0001']);
+  expect(screen.getByTitle('Root / Bulk')).toBeTruthy();
+  search('special');
+  expect(screen.getByText('No entries match your search.')).toBeTruthy();
+  fireEvent.click(screen.getByLabelText('Remove group filter: Bulk'));
+  expect(rows()).toHaveLength(3);
+  expect(bulk.getAttribute('aria-pressed')).toBe('false');
+
+  fireEvent.click(bulk);
+  search('   ');
+  expect(bulk.getAttribute('aria-pressed')).toBe('true');
+  expect(screen.getByText('Bulk 0001')).toBeTruthy();
+  search('special');
+  expect(rows()).toHaveLength(3);
+  expect(bulk.getAttribute('aria-pressed')).toBe('false');
+  expect(buildSearchIndex).toHaveBeenCalledTimes(1);
+});
+
+test('switching and toggling search folders preserves the query and resets pagination', async () => {
+  await renderPanel();
+  const root = screen.getByRole('button', { name: 'Root' });
+  const bulk = screen.getByRole('button', { name: 'Bulk' });
+  search('0');
+  fireEvent.click(screen.getByText(/^Show more/));
+  expect(rows().length).toBeGreaterThan(200);
+
+  fireEvent.click(bulk);
+  expect(rows()).toHaveLength(200);
+  expect(showMore()?.textContent).toBe('Show more (250 hidden)');
+  expect(rows().every(row => row.textContent?.startsWith('Bulk'))).toBe(true);
+  fireEvent.click(root);
+  expect(showMore()?.textContent).toBe('Show more (253 hidden)');
+  expect(screen.queryByText('Bulk 0001')).toBeNull();
+  search('0001');
+  expect(rows()).toHaveLength(2);
+  fireEvent.click(root);
+  expect(screen.getByDisplayValue('0001')).toBeTruthy();
+  expect(root.getAttribute('aria-pressed')).toBe('false');
+  expect(rows()).toHaveLength(4);
+});
 
 test('search results are paged, and a new query starts again from the first page', async () => {
   await renderPanel();

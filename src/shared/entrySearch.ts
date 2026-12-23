@@ -3,23 +3,33 @@ import type { EntrySummary, TreeNode } from './entry';
 /** Rows an entry list renders at a time. */
 export const LIST_PAGE_SIZE = 200;
 
-export interface SearchIndex { entries: EntrySummary[]; haystacks: string[] }
-
-function collectEntries(node: TreeNode, acc: EntrySummary[] = []): EntrySummary[] {
-  for (const e of node.entries) acc.push(e);
-  for (const c of node.children) collectEntries(c, acc);
-  return acc;
+export interface SearchIndex {
+  entries: EntrySummary[];
+  haystacks: string[];
+  groupByEntry: Map<string, { groupId: string; path: string[] }>;
 }
 
-/** Flattens the tree once and builds a lower-cased "title username url" haystack per entry. */
+/** Build the search text and share one location per group in a single tree walk. */
 export function buildSearchIndex(tree: TreeNode): SearchIndex {
-  const entries = collectEntries(tree);
-  return { entries, haystacks: entries.map(e => `${e.title} ${e.username} ${e.url}`.toLowerCase()) };
+  const index: SearchIndex = { entries: [], haystacks: [], groupByEntry: new Map() };
+  function visit(node: TreeNode, parentPath: string[]) {
+    const path = [...parentPath, node.name];
+    const group = { groupId: node.groupId, path };
+    for (const entry of node.entries) {
+      index.entries.push(entry);
+      index.haystacks.push(`${entry.title} ${entry.username} ${entry.url}`.toLowerCase());
+      index.groupByEntry.set(entry.id, group);
+    }
+    for (const child of node.children) visit(child, path);
+  }
+  visit(tree, []);
+  return index;
 }
 
-/** Case-insensitive substring match over title, username and URL, in tree order. A blank query matches nothing. */
-export function searchEntries(index: SearchIndex, rawQuery: string): EntrySummary[] {
+/** Match title, username or URL in tree order, optionally within one group's direct entries. */
+export function searchEntries(index: SearchIndex, rawQuery: string, groupId: string | null = null): EntrySummary[] {
   const query = rawQuery.trim().toLowerCase();
   if (!query) return [];
-  return index.entries.filter((_, i) => index.haystacks[i].includes(query));
+  return index.entries.filter((entry, i) => index.haystacks[i].includes(query)
+    && (groupId === null || index.groupByEntry.get(entry.id)?.groupId === groupId));
 }

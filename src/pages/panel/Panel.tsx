@@ -51,6 +51,26 @@ function findEntryGroup(node: TreeNode, entryId: string, ancestors: string[] = [
 
 type FlatEntry = TreeNode['entries'][number];
 
+function EntryGroupPath({ path }: { path?: string[] }) {
+  if (!path) return null;
+  return (
+    <span className="mt-0.5 flex items-center gap-2 text-xs" style={{ color: 'var(--text-muted)' }} title={path.join(' / ')}>
+      <FolderClosed size={12} className="mx-px shrink-0" aria-hidden="true" />
+      {/* Clip whole ancestors from the left. Only the containing folder may be cut mid-name. */}
+      <span className="truncate text-left" dir="rtl">
+        <bdi dir="ltr">
+          {path.map((name, i) => (
+            <span key={i}>
+              {i > 0 && ' / '}
+              <bdi className={i === path.length - 1 ? 'font-medium' : 'inline-block'}>{name}</bdi>
+            </span>
+          ))}
+        </bdi>
+      </span>
+    </span>
+  );
+}
+
 export function EntryIndicators({ hasTotp, hasAttachments, expired }:
   Pick<FlatEntry, 'hasTotp' | 'hasAttachments' | 'expired'>) {
   if (!hasTotp && !hasAttachments && !expired) return null;
@@ -93,9 +113,9 @@ function GroupTree({ node, ops, depth = 0 }: { node: TreeNode; ops: GroupOps; de
     <div>
       <div className="group flex items-center rounded-md pr-1 transition-colors"
         style={{
-          paddingLeft: `${4 + depth * 12}px`,
+          paddingLeft: `calc(4px + ${depth} * min(12px, 2vw))`,
           fontWeight: active ? 600 : 500,
-          color: active ? 'var(--primary)' : 'var(--text)',
+          color: active ? 'var(--btn-text)' : 'var(--text)',
           background: active ? 'var(--primary-tint)' : 'transparent',
         }}
         onMouseEnter={ev => { if (!active) ev.currentTarget.style.background = 'var(--btn-bg)'; }}
@@ -114,9 +134,9 @@ function GroupTree({ node, ops, depth = 0 }: { node: TreeNode; ops: GroupOps; de
               else if (e.key === 'Escape') ops.onCancelEdit();
             }} />
         ) : (
-          <button onClick={() => ops.onPick(node.groupId)}
+          <button onClick={() => ops.onPick(node.groupId)} aria-pressed={active} title={node.name}
             className="flex items-center gap-1.5 flex-1 min-w-0 text-left text-sm py-1">
-            {active ? <FolderOpen size={14} /> : <FolderClosed size={14} />}
+            {active ? <FolderOpen size={14} className="shrink-0" /> : <FolderClosed size={14} className="shrink-0" />}
             <span className="truncate">{node.name}</span>
           </button>
         )}
@@ -128,7 +148,7 @@ function GroupTree({ node, ops, depth = 0 }: { node: TreeNode; ops: GroupOps; de
               onClick={ops.onCancelEdit}><X size={13} /></button>
           </>
         ) : (
-          <span className="flex items-center opacity-0 group-hover:opacity-100 transition-opacity">
+          <span className="flex items-center w-0 overflow-hidden group-hover:w-auto group-has-focus-visible:w-auto group-has-focus-visible:overflow-visible">
             <button className="icon-btn-xs" aria-label="Add subgroup" title="Add subgroup"
               onClick={() => ops.onAdd(node.groupId)}><Plus size={13} /></button>
             <button className="icon-btn-xs" aria-label="Rename group" title="Rename group"
@@ -179,6 +199,7 @@ function UnlockedPanel({ dirty, refresh, unlockNotice }: {
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
   const [editing, setEditing] = useState<string | null>(null);
   const [query, setQuery] = useState('');
+  const [searchGroupId, setSearchGroupId] = useState<string | null>(null);
   const [pendingOpenEntry, setPendingOpenEntry] = useState<string | null>(null);
   const [totpImport, setTotpImport] = useState<TotpImportResult | null>(null);
   const [totpImportError, setTotpImportError] = useState('');
@@ -201,7 +222,8 @@ function UnlockedPanel({ dirty, refresh, unlockNotice }: {
     const r = await sendToSW({ type: 'getTree' });
     if (!isAlive() || !r.ok) return null;
     setTree(r.tree);
-    setSelGroup(g => g ?? r.tree.groupId);
+    setSelGroup(g => g && findGroup(r.tree, g) ? g : r.tree.groupId);
+    setSearchGroupId(g => g && findGroup(r.tree, g) ? g : null);
     setExpanded(e => e.size ? e : new Set([r.tree.groupId]));
     return r.tree;
   }, [captureLifetime]);
@@ -234,7 +256,6 @@ function UnlockedPanel({ dirty, refresh, unlockNotice }: {
     if (!confirm(label)) return;
     await sendToSW({ type: 'deleteGroup', groupId: node.groupId });
     if (!isAlive()) return;
-    setSelGroup(g => g === node.groupId ? (tree ? tree.groupId : null) : g);
     setSelEntry(null);
     setCreatingEntry(false);
     await reload();
@@ -350,28 +371,34 @@ function UnlockedPanel({ dirty, refresh, unlockNotice }: {
   }
 
   const searchIndex = useMemo(() => (tree ? buildSearchIndex(tree) : null), [tree]);
-  const deferredQuery = useDeferredValue(query); // keep typing responsive on big vaults
-  const q = deferredQuery.trim().toLowerCase();
+  const normalizedQuery = query.trim().toLowerCase();
+  const deferredQuery = useDeferredValue(normalizedQuery);
+  // Defer filtering large vaults, but restore folder browsing immediately on clear.
+  const q = normalizedQuery ? deferredQuery : '';
   const searching = q.length > 0;
-  const matches = useMemo(() => (searchIndex && searching ? searchEntries(searchIndex, q) : null),
-    [searchIndex, searching, q]);
-  const group = tree && selGroup ? findGroup(tree, selGroup) : null;
+  const matches = useMemo(() => (searchIndex && searching ? searchEntries(searchIndex, q, searchGroupId) : null),
+    [searchIndex, searching, q, searchGroupId]);
+  const activeGroupId = searching ? searchGroupId : selGroup;
+  const group = tree && activeGroupId ? findGroup(tree, activeGroupId) : null;
   const listAll = matches ?? (group ? group.entries : []);
   // "Show more" is scoped to what is listed, so a new query or group resets it without an effect.
-  const scope = `${selGroup ?? ''}\u0000${q}`;
+  const scope = `${activeGroupId ?? ''}\u0000${q}`;
   const [pageState, setPageState] = useState({ scope: '', limit: LIST_PAGE_SIZE });
   const limit = pageState.scope === scope ? pageState.limit : LIST_PAGE_SIZE;
   const shown = listAll.slice(0, limit);
-  const editorGroupId = tree && selEntry
-    ? findEntryGroup(tree, selEntry)?.groupId
-    : selGroup ?? undefined;
-  const groupOptions = tree ? flattenGroups(tree) : [];
+  const editorGroupId = selEntry
+    ? searchIndex?.groupByEntry.get(selEntry)?.groupId
+    : searchGroupId ?? selGroup ?? undefined;
+  const groupOptions = useMemo(() => tree ? flattenGroups(tree) : [], [tree]);
 
   return (
     <div className="flex flex-col h-screen" style={{ background: 'var(--bg)' }}>
-      <header className="app-header">
-        <span className="app-title"><img src={chrome.runtime.getURL('icon-32.png')} alt="" className="app-logo" width={18} height={18} /> QuickKee</span>
-        <nav className="segmented" aria-label="Panel view">
+      <header className="app-header max-[26rem]:px-2 max-[26rem]:gap-1">
+        <span className="app-title">
+          <img src={chrome.runtime.getURL('icon-32.png')} alt="" className="app-logo" width={18} height={18} />
+          <span className="max-[26rem]:sr-only">QuickKee</span>
+        </span>
+        <nav className="segmented max-[22rem]:[&>button]:px-2" aria-label="Panel view">
           <button className="segmented-item" aria-label="Vault view" aria-pressed={view === 'vault'}
             onClick={() => setView('vault')}><Database size={13} /> Vault</button>
           <button className="segmented-item" aria-label="Health view" aria-pressed={view === 'health'}
@@ -415,10 +442,15 @@ function UnlockedPanel({ dirty, refresh, unlockNotice }: {
       ) : (<>
       <div className="flex flex-1 min-h-0">
         {/* Left: groups only */}
-        <div className="w-56 shrink-0 overflow-auto py-2" style={{ borderRight: '1px solid var(--border)' }}>
+        <div className="w-56 max-w-[44%] shrink-0 overflow-auto py-2" style={{ borderRight: '1px solid var(--border)' }}>
           {tree && <GroupTree node={tree} ops={{
-            sel: selGroup, expanded, editing,
-            onPick: id => { setSelGroup(id); setSelEntry(null); setCreatingEntry(false); },
+            sel: activeGroupId, expanded, editing,
+            onPick: id => {
+              if (normalizedQuery) setSearchGroupId(current => current === id ? null : id);
+              setSelGroup(id);
+              setSelEntry(null);
+              setCreatingEntry(false);
+            },
             onToggle: toggle,
             onAdd: addGroup,
             onRename: renameGroup,
@@ -431,10 +463,14 @@ function UnlockedPanel({ dirty, refresh, unlockNotice }: {
         {/* Right: entries of selected group, or search results */}
         <div className="flex-1 flex flex-col overflow-hidden">
           <div className="shrink-0 p-2 flex items-center gap-2" style={{ borderBottom: '1px solid var(--border)' }}>
-            <div className="relative flex-1">
+            <div className="relative flex-1 min-w-0">
               <Search size={15} className="absolute left-3 top-1/2 -translate-y-1/2" style={{ color: 'var(--text-muted)' }} />
               <input className="input pl-9" placeholder="Search all entries…" value={query}
-                onChange={e => setQuery(e.target.value)} />
+                aria-label={searching && group ? `Search in ${group.name}` : 'Search all entries'}
+                onChange={e => {
+                  setQuery(e.target.value);
+                  if (!e.target.value.trim()) setSearchGroupId(null);
+                }} />
             </div>
             <button className="icon-btn" aria-label="Add entry" title={selGroup ? 'Add entry' : 'Select a group first'}
               disabled={!selGroup} onPointerEnter={preloadEntryEditor} onFocus={preloadEntryEditor}
@@ -442,25 +478,38 @@ function UnlockedPanel({ dirty, refresh, unlockNotice }: {
               <Plus size={16} />
             </button>
           </div>
+          {searching && group && (
+            <button className="mx-2 mt-2 flex items-center gap-1.5 rounded-md px-2 py-1 text-xs font-medium hover:underline"
+              style={{ background: 'var(--primary-tint)', color: 'var(--btn-text)' }}
+              aria-label={`Remove group filter: ${group.name}`} title="Search all groups"
+              onClick={() => setSearchGroupId(null)}>
+              <FolderOpen size={13} className="shrink-0" />
+              <span className="truncate">In {group.name}</span>
+              <X size={13} className="ml-auto shrink-0" />
+            </button>
+          )}
           <div className="flex-1 overflow-auto py-2">
             {shown.length > 0
               ? shown.map(e => (
                 <button key={e.id} onClick={() => openEditor(() => { setSelEntry(e.id); setCreatingEntry(false); })}
-                  className="flex items-center gap-2 w-full text-left text-sm rounded-md py-1.5 px-3 transition-colors"
+                  className="flex flex-col w-full text-left text-sm rounded-md py-1.5 px-3 transition-colors"
                   style={{
                     color: 'var(--text)',
                     background: selEntry === e.id ? 'var(--primary-tint)' : 'transparent',
                   }}
                   onMouseEnter={ev => { if (selEntry !== e.id) ev.currentTarget.style.background = 'var(--btn-bg)'; }}
                   onMouseLeave={ev => { if (selEntry !== e.id) ev.currentTarget.style.background = 'transparent'; }}>
-                  {e.isCard
-                    ? <CreditCard size={14} style={{ color: 'var(--text-muted)' }} />
-                    : <FileText size={14} style={{ color: 'var(--text-muted)' }} />}
-                  <span className="flex flex-col min-w-0">
-                    <span className="truncate">{e.title}</span>
-                    {e.username && <span className="truncate text-xs" style={{ color: 'var(--text-muted)' }}>{e.isCard ? maskCardNumber(e.username) : e.username}</span>}
+                  <span className="flex items-center gap-2">
+                    {e.isCard
+                      ? <CreditCard size={14} className="shrink-0" style={{ color: 'var(--text-muted)' }} />
+                      : <FileText size={14} className="shrink-0" style={{ color: 'var(--text-muted)' }} />}
+                    <span className="flex flex-col min-w-0">
+                      <span className="truncate">{e.title}</span>
+                      {e.username && <span className="truncate text-xs" style={{ color: 'var(--text-muted)' }}>{e.isCard ? maskCardNumber(e.username) : e.username}</span>}
+                    </span>
+                    <EntryIndicators hasTotp={e.hasTotp} hasAttachments={e.hasAttachments} expired={e.expired} />
                   </span>
-                  <EntryIndicators hasTotp={e.hasTotp} hasAttachments={e.hasAttachments} expired={e.expired} />
+                  {searching && <EntryGroupPath path={searchIndex?.groupByEntry.get(e.id)?.path} />}
                 </button>))
               : <div className="empty-state mt-12">
                   {searching ? 'No entries match your search.' : group ? 'This group has no entries.' : 'Select a group.'}
