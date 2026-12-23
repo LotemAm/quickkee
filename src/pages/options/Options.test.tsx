@@ -6,6 +6,7 @@ import { Options } from './Options';
 import { DEFAULT_SETTINGS } from '../../shared/settings';
 
 const mocks = vi.hoisted(() => ({
+  getStorage: vi.fn(),
   loadSettings: vi.fn(),
   saveSettings: vi.fn(),
   sendToSW: vi.fn(),
@@ -21,7 +22,7 @@ vi.mock('../../shared/messages', () => ({ sendToSW: mocks.sendToSW }));
 beforeEach(() => {
   vi.clearAllMocks();
   vi.stubGlobal('chrome', { storage: { local: {
-    get: vi.fn().mockResolvedValue({}),
+    get: mocks.getStorage.mockResolvedValue({}),
     set: vi.fn().mockResolvedValue(undefined),
   } } });
   mocks.loadSettings.mockResolvedValue(DEFAULT_SETTINGS);
@@ -44,6 +45,27 @@ test('username defaults persist only when changed in Settings', async () => {
     nameGeneratorOptions: { style: 'alias', separator: '_', casing: 'lowercase', digits: 0 },
   }));
   expect(mocks.saveSettings).not.toHaveBeenCalled();
+});
+
+test('the example reflects saved username defaults and each option change', async () => {
+  mocks.getStorage.mockResolvedValueOnce({
+    nameGeneratorOptions: { style: 'color-animal', separator: '_', casing: 'lowercase', digits: 0 },
+  });
+  render(<Options />);
+
+  const example = await screen.findByRole('status', { name: 'Example username' });
+  expect(example).toHaveTextContent(/^amber_falcon$/);
+  expect(chrome.storage.local.set).not.toHaveBeenCalled();
+
+  fireEvent.change(screen.getByLabelText('Name style'), { target: { value: 'alias' } });
+  expect(example).toHaveTextContent(/^sam_parker$/);
+  fireEvent.change(screen.getByLabelText('Word separator'), { target: { value: '' } });
+  expect(example).toHaveTextContent(/^samparker$/);
+  fireEvent.change(screen.getByLabelText('Name casing'), { target: { value: 'capitalized' } });
+  expect(example).toHaveTextContent(/^SamParker$/);
+  fireEvent.change(screen.getByLabelText('Digit suffix'), { target: { value: '4' } });
+  expect(example).toHaveTextContent(/^SamParker1234$/);
+  await waitFor(() => expect(chrome.storage.local.set).toHaveBeenCalledTimes(4));
 });
 
 test('failed username-default writes show a notice and allow later changes', async () => {

@@ -31,6 +31,23 @@ function randomIndex(max: number): number {
 
 function pick(words: readonly string[]): string { return words[randomIndex(words.length)]; }
 
+function formatName(words: readonly string[], options: NameGenOptions): string {
+  return words.map(word => options.casing === 'capitalized' ? word[0].toUpperCase() + word.slice(1) : word)
+    .join(options.separator);
+}
+
+const EXAMPLE_WORDS: Record<NameGenOptions['style'], readonly string[]> = {
+  'adjective-noun': ['mellow', 'otter'],
+  'color-animal': ['amber', 'falcon'],
+  'noun-noun': ['mango', 'orbit'],
+  invented: ['navilo'],
+  alias: ['sam', 'parker'],
+};
+
+export function exampleName(options: NameGenOptions): string {
+  return formatName(EXAMPLE_WORDS[options.style], options) + '1234'.slice(0, options.digits);
+}
+
 export function generateName(options: NameGenOptions): string {
   const opts = normalizeNameGenOptions(options);
   let words: string[];
@@ -46,6 +63,5 @@ export function generateName(options: NameGenOptions): string {
       break;
     }
   }
-  const name = words.map(word => opts.casing === 'capitalized' ? word[0].toUpperCase() + word.slice(1) : word).join(opts.separator);
-  return name + Array.from({ length: opts.digits }, () => String(randomIndex(10))).join('');
+  return formatName(words, opts) + Array.from({ length: opts.digits }, () => String(randomIndex(10))).join('');
 }

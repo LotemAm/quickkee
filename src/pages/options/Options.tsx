@@ -5,6 +5,7 @@ import { applyTheme, type ThemeMode } from '../../shared/theme';
 import { sendToSW } from '../../shared/messages';
 import { PasswordRulesPanel } from '../../shared/PasswordRulesPanel';
 import type { QuickUnlockStatus } from '../../shared/quickUnlock';
+import { exampleName } from '../../shared/namegen';
 import { useNameGenOptions } from '../../shared/namegenSettings';
 import { NameGeneratorOptionsPanel } from '../../shared/NameGeneratorOptionsPanel';
 
@@ -183,6 +184,12 @@ export function Options() {
           <div className="section-title">Default generated username</div>
           <p className="text-xs" style={{ color: 'var(--text-muted)' }}>Defaults for new forms. Inline changes stay in that form.</p>
           <NameGeneratorOptionsPanel options={namegen.options} onChange={namegen.changeOptions} disabled={!namegen.ready} />
+          {namegen.ready && (
+            <p className="flex flex-wrap items-baseline gap-x-2 text-xs">
+              <span style={{ color: 'var(--text-muted)' }}>Example username</span>
+              <output aria-label="Example username" className="font-mono">{exampleName(namegen.options)}</output>
+            </p>
+          )}
           {namegen.notice && <p className="text-xs" role="status">{namegen.notice}</p>}
         </section>
       </div>
