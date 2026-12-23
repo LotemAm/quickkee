@@ -68,6 +68,21 @@ beforeEach(() => {
 });
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); vi.useRealTimers(); });
 
+test('clear search restores site entries and returns focus to the empty field', async () => {
+  await load();
+  const input = screen.getByPlaceholderText('Search…');
+  expect(screen.queryByRole('button', { name: 'Clear search' })).not.toBeInTheDocument();
+
+  search('match 019');
+  expect(screen.getByText('Match 019')).toBeVisible();
+  fireEvent.click(screen.getByRole('button', { name: 'Clear search' }));
+
+  expect(input).toHaveValue('');
+  expect(input).toHaveFocus();
+  expect(screen.queryByRole('button', { name: 'Clear search' })).not.toBeInTheDocument();
+  expect(screen.getByText('URL login')).toBeVisible();
+});
+
 test('200 summaries, successive title/username/URL queries, clear and no match never request details', async () => {
   const { container } = await load();
   const rowButtons = () => [...container.querySelectorAll('button[aria-label="Copy password"]')];

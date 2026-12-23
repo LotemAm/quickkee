@@ -1,6 +1,6 @@
 import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 import { Save, Loader2, FolderClosed, FolderOpen, FileText, CreditCard, X, Lock,
-  ChevronRight, ChevronDown, Plus, Pencil, Trash2, Check, Search, Paperclip, KeyRound,
+  ChevronRight, ChevronDown, Plus, Pencil, Trash2, Check, Paperclip, KeyRound,
   Database, ShieldCheck } from 'lucide-react';
 import { useStatus } from '../../shared/useStatus';
 import { useSessionLifetime } from '../../shared/useSessionLifetime';
@@ -15,6 +15,7 @@ import { applyTheme } from '../../shared/theme';
 import { consumeOpenEntry, watchOpenEntry } from '../../shared/openEntry';
 import { maskCardNumber } from '../../shared/cardMask';
 import { buildSearchIndex, searchEntries, LIST_PAGE_SIZE } from '../../shared/entrySearch';
+import { EntrySearchField } from '../../shared/EntrySearchField';
 import type { TreeNode } from '../../shared/entry';
 import { mergeTotpImportChunks, type TotpImportAssignment, type TotpImportResult } from '../../shared/totpImport';
 import { googleAuthenticatorImporter } from '../../background/totpImport';
@@ -463,15 +464,12 @@ function UnlockedPanel({ dirty, refresh, unlockNotice }: {
         {/* Right: entries of selected group, or search results */}
         <div className="flex-1 flex flex-col overflow-hidden">
           <div className="shrink-0 p-2 flex items-center gap-2" style={{ borderBottom: '1px solid var(--border)' }}>
-            <div className="relative flex-1 min-w-0">
-              <Search size={15} className="absolute left-3 top-1/2 -translate-y-1/2" style={{ color: 'var(--text-muted)' }} />
-              <input className="input pl-9" placeholder="Search all entries…" value={query}
-                aria-label={searching && group ? `Search in ${group.name}` : 'Search all entries'}
-                onChange={e => {
-                  setQuery(e.target.value);
-                  if (!e.target.value.trim()) setSearchGroupId(null);
-                }} />
-            </div>
+            <EntrySearchField className="flex-1 min-w-0" placeholder="Search all entries…" value={query}
+              label={searching && group ? `Search in ${group.name}` : undefined}
+              onChange={value => {
+                setQuery(value);
+                if (!value.trim()) setSearchGroupId(null);
+              }} />
             <button className="icon-btn" aria-label="Add entry" title={selGroup ? 'Add entry' : 'Select a group first'}
               disabled={!selGroup} onPointerEnter={preloadEntryEditor} onFocus={preloadEntryEditor}
               onClick={() => openEditor(() => { setCreatingEntry(true); setSelEntry(null); })}>

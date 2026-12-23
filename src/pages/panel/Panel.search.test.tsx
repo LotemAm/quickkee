@@ -105,6 +105,23 @@ test('search starts across all groups, then follows an explicit folder filter un
   expect(buildSearchIndex).toHaveBeenCalledTimes(1);
 });
 
+test('clearing a scoped search restores the selected folder and resets the filter for the next search', async () => {
+  await renderPanel();
+  const input = screen.getByPlaceholderText('Search all entries…');
+  expect(screen.queryByLabelText('Clear search')).toBeNull();
+
+  search('special');
+  fireEvent.click(screen.getByRole('button', { name: 'Bulk' }));
+  expect(screen.getByText('No entries match your search.')).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: 'Clear search' }));
+
+  expect(input).toBe(document.activeElement);
+  expect(screen.queryByLabelText('Clear search')).toBeNull();
+  expect(screen.getByText('Bulk 0001')).toBeTruthy();
+  search('special');
+  expect(rows()).toHaveLength(3);
+});
+
 test('switching and toggling search folders preserves the query and resets pagination', async () => {
   await renderPanel();
   const root = screen.getByRole('button', { name: 'Root' });

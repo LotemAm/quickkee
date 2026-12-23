@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Search, Settings, Cloud, CloudOff, RefreshCw, PanelRight, Lock, Plus, X, TriangleAlert } from 'lucide-react';
+import { Settings, Cloud, CloudOff, RefreshCw, PanelRight, Lock, Plus, X, TriangleAlert } from 'lucide-react';
 import { useStatus } from '../../shared/useStatus';
 import { useSessionLifetime } from '../../shared/useSessionLifetime';
 import { useVaultActivity } from '../../shared/useVaultActivity';
@@ -12,6 +12,7 @@ import { loadSettings } from '../../shared/settings';
 import { applyTheme } from '../../shared/theme';
 import { DEFAULT_PWGEN, type PwGenOpts } from '../../shared/pwgen';
 import { buildSearchIndex, searchEntries } from '../../shared/entrySearch';
+import { EntrySearchField } from '../../shared/EntrySearchField';
 import type { EntryView, TreeNode } from '../../shared/entry';
 import { EntryCard } from './EntryCard';
 import { lazyComponent, LazyLoadAlert } from '../../shared/lazyComponent';
@@ -275,10 +276,7 @@ function UnlockedPopup({ dirty, refresh, unlockNotice, sessionKey }: {
           </>
         ) : (
           <>
-            <div className="relative mb-2">
-              <Search size={15} className="absolute left-3 top-1/2 -translate-y-1/2" style={{ color: 'var(--text-muted)' }} />
-              <input className="input pl-9" placeholder="Search…" value={q} onChange={e => setQ(e.target.value)} />
-            </div>
+            <EntrySearchField className="mb-2" placeholder="Search…" value={q} onChange={setQ} />
             {shown.map(e => tab && <EntryCard key={`${dataRevision}:${searching ? 'search' : 'url'}:${e.id}`}
               entry={e} tabId={tab.id} onCopy={copy} groupName={searchIndex?.groupByEntry.get(e.id)?.path.at(-1)} />)}
             {searching && shown.length === 0 &&
