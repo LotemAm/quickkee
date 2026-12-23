@@ -3,23 +3,14 @@ import { registerArgon2 } from './crypto';
 import { registerXmlParser } from './xml';
 import { parseEntryUrl, parsePageUrl, keysMatch, type EntryUrlKey } from './matcher';
 import type { EntryView, EntryField, TreeNode, EntrySummary, AttachmentMeta } from '../shared/entry';
-import { CARD_FLAG_KEY, OTP_FIELD_KEY } from '../shared/entry';
+import {
+  CARD_FLAG_KEY, STANDARD_ENTRY_KEYS, TOTP_KEYS, OTP_FIELD_KEY, TOTP_SEED_KEY, TOTP_SETTINGS_KEY,
+  KP_TOTP_SECRET_KEY, KP_TOTP_ALGORITHM_KEY, KP_TOTP_LENGTH_KEY, KP_TOTP_PERIOD_KEY,
+} from '../shared/entry';
 import type { TotpImportAssignment } from '../shared/totpImport';
 import { parseTotpInput, toOtpUri, type TotpConfig } from './totp';
 import { analyzePasswordHealth, type PasswordHealthInput } from './passwordHealth';
 import type { PasswordHealthReport } from '../shared/passwordHealth';
-
-const TOTP_SEED_KEY = 'TOTP Seed';
-const TOTP_SETTINGS_KEY = 'TOTP Settings';
-const KP_TOTP_SECRET_KEY = 'TimeOtp-Secret-Base32';
-const KP_TOTP_ALGORITHM_KEY = 'TimeOtp-Algorithm';
-const KP_TOTP_LENGTH_KEY = 'TimeOtp-Length';
-const KP_TOTP_PERIOD_KEY = 'TimeOtp-Period';
-const TOTP_KEYS = [
-  OTP_FIELD_KEY, TOTP_SEED_KEY, TOTP_SETTINGS_KEY, KP_TOTP_SECRET_KEY,
-  KP_TOTP_ALGORITHM_KEY, KP_TOTP_LENGTH_KEY, KP_TOTP_PERIOD_KEY,
-];
-const STD = new Set(['Title', 'UserName', 'Password', 'URL', 'Notes', CARD_FLAG_KEY, ...TOTP_KEYS]);
 
 /** True only when an error means the password/key file was wrong — not when load
  *  failed for another reason (corrupt file, missing Argon2/WASM, runtime fault). */
@@ -257,7 +248,7 @@ export class Vault {
   private toView(e: kdbxweb.KdbxEntry): EntryView {
     const fields: EntryField[] = [];
     e.fields.forEach((v, k) => {
-      if (!STD.has(k)) fields.push({ key: k, value: str(v), protected: v instanceof kdbxweb.ProtectedValue });
+      if (!STANDARD_ENTRY_KEYS.has(k)) fields.push({ key: k, value: str(v), protected: v instanceof kdbxweb.ProtectedValue });
     });
     return {
       id: e.uuid.id,
@@ -291,7 +282,7 @@ export class Vault {
   setTotpConfig(id: string, config: TotpConfig | null): void {
     const e = this.findEntry(id); if (!e) throw new Error('no entry');
     const otpUri = config ? toOtpUri(config) : null;
-    this.replaceTotp(e, otpUri);
+    if (!this.replaceTotp(e, otpUri)) return;
     e.times.update(); this.markMutation();
   }
 
@@ -423,16 +414,23 @@ export class Vault {
     const destination = groupId === undefined ? null : this.findGroup(groupId);
     if (groupId !== undefined && !destination) throw new Error('no group');
     const otpUri = totp ? toOtpUri(totp) : null;
-    if (removeKeys) for (const k of removeKeys) if (!STD.has(k)) e.fields.delete(k);
-    this.applyFields(e, fields);
-    if (totp !== undefined) {
-      this.replaceTotp(e, otpUri);
+    let changed = false;
+    for (const key of removeKeys ?? []) {
+      if (!STANDARD_ENTRY_KEYS.has(key) && !Object.hasOwn(fields, key) && e.fields.delete(key)) changed = true;
     }
-    if (expires !== undefined) {
+    if (this.applyFields(e, fields)) changed = true;
+    if (totp !== undefined && this.replaceTotp(e, otpUri)) changed = true;
+    const previousExpiry = e.times.expires ? e.times.expiryTime?.getTime() ?? null : null;
+    if (expires !== undefined && expires !== previousExpiry) {
       if (expires === null) { e.times.expires = false; }
       else { e.times.expires = true; e.times.expiryTime = new Date(expires); }
+      changed = true;
     }
-    if (destination && e.parentGroup !== destination) this.db!.move(e, destination);
+    if (destination && e.parentGroup !== destination) {
+      this.db!.move(e, destination);
+      changed = true;
+    }
+    if (!changed) return;
     e.times.update(); this.markMutation();
   }
 
@@ -470,26 +468,27 @@ export class Vault {
       return { kind: 'new', assignment, otpUri, group };
     });
 
+    let changed = false;
     for (const item of prepared) {
       if (item.kind === 'existing') {
-        this.replaceTotp(item.entry, item.otpUri);
+        if (!this.replaceTotp(item.entry, item.otpUri)) continue;
         item.entry.times.update();
       } else {
         const entry = this.db.createEntry(item.group);
         this.applyFields(entry, item.assignment.destination.type === 'new' ? item.assignment.destination.fields : {});
         this.replaceTotp(entry, item.otpUri);
       }
+      changed = true;
     }
-    this.markMutation();
+    if (changed) this.markMutation();
   }
 
   updateGroup(id: string, fields: Record<string, string>): void {
     if (!this.db) throw new Error('locked');
     const g = this.findGroup(id); if (!g) throw new Error('no group');
-    if (fields.Name != null) {
-      g.name = fields.Name;
-      g.times.update();
-    }
+    if (fields.Name == null || fields.Name === g.name) return;
+    g.name = fields.Name;
+    g.times.update();
     this.markMutation();
   }
 
@@ -519,6 +518,8 @@ export class Vault {
     const e = this.findEntry(entryId); if (!e) throw new Error('no entry');
     const bin = await db.createBinary(data);
     if (!this.isSessionCurrent(session) || this.db !== db) throw new Error('staleSession');
+    const previous = e.binaries.get(name);
+    if (previous && 'hash' in previous && previous.hash === bin.hash) return;
     e.binaries.set(name, bin);
     e.times.update();
     this.markMutation();
@@ -542,17 +543,28 @@ export class Vault {
     return val instanceof kdbxweb.ProtectedValue ? val.getBinary().buffer as ArrayBuffer : val;
   }
 
-  private applyFields(e: kdbxweb.KdbxEntry, fields: Record<string, string>) {
+  private applyFields(e: kdbxweb.KdbxEntry, fields: Record<string, string>): boolean {
+    let changed = false;
     for (const [k, val] of Object.entries(fields)) {
+      const previous = e.fields.get(k);
+      // Missing standard fields display as empty. A newly named empty custom field is still an addition.
+      if ((previous !== undefined || STANDARD_ENTRY_KEYS.has(k)) && str(previous) === val) continue;
       const prot = k === 'Password' || k === OTP_FIELD_KEY || k === TOTP_SEED_KEY || k === KP_TOTP_SECRET_KEY
-        || (e.fields.get(k) instanceof kdbxweb.ProtectedValue);
+        || previous instanceof kdbxweb.ProtectedValue;
       e.fields.set(k, prot ? kdbxweb.ProtectedValue.fromString(val) : val);
+      changed = true;
     }
+    return changed;
   }
 
-  private replaceTotp(e: kdbxweb.KdbxEntry, otpUri: string | null): void {
+  private replaceTotp(e: kdbxweb.KdbxEntry, otpUri: string | null): boolean {
+    const current = e.fields.get(OTP_FIELD_KEY);
+    const same = otpUri === null ? current === undefined
+      : current instanceof kdbxweb.ProtectedValue && current.getText() === otpUri;
+    if (same && !TOTP_KEYS.some(key => key !== OTP_FIELD_KEY && e.fields.has(key))) return false;
     for (const key of TOTP_KEYS) e.fields.delete(key);
     if (otpUri) e.fields.set(OTP_FIELD_KEY, kdbxweb.ProtectedValue.fromString(otpUri));
+    return true;
   }
 
   /** Load remote bytes with the same credentials and merge them into the

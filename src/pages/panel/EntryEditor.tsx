@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { Copy, Check, Eye, EyeOff, X, Plus, Trash2, RefreshCw, SlidersHorizontal, Paperclip, Download, ChevronDown, QrCode, Loader2, KeyRound, CreditCard } from 'lucide-react';
 import { sendToSW } from '../../shared/messages';
 import { useSessionLifetime } from '../../shared/useSessionLifetime';
-import { CARD_FLAG_KEY, CARDHOLDER_NAME_KEY, type EntryView, type AttachmentMeta } from '../../shared/entry';
+import { CARD_FLAG_KEY, CARDHOLDER_NAME_KEY, STANDARD_ENTRY_KEYS, type EntryView, type AttachmentMeta } from '../../shared/entry';
 import type { PwGenOpts } from '../../shared/pwgen';
 import { useClipboardTimer } from '../../shared/useClipboardTimer';
 import { ClipboardBar } from '../../shared/ClipboardBar';
@@ -29,6 +29,32 @@ const BLANK_ENTRY: EntryView = {
   fields: [], expired: false, created: null, expires: null, isCard: false,
   hasTotp: false, totpPeriod: null, attachments: [],
 };
+
+type CustomField = { key: string; value: string };
+type AppliedEntry = {
+  fields: Record<string, string>;
+  originalKeys: string[];
+  notes: string;
+  expires: number | null;
+  totp: TotpConfig | null;
+};
+
+// Compare the same values we submit, ignoring empty rows, reserved names and field order.
+function entryFields(entry: EntryView, isCard: boolean, cardholderName: string, custom: CustomField[]): Record<string, string> {
+  const extra = custom.map(({ key, value }) => [key.trim(), value])
+    .filter(([key]) => key && key !== CARDHOLDER_NAME_KEY && !STANDARD_ENTRY_KEYS.has(key));
+  const name = cardholderName.trim();
+  return {
+    Title: entry.title, UserName: entry.username, URL: entry.url, Password: entry.password,
+    [CARD_FLAG_KEY]: isCard ? '1' : '',
+    ...Object.fromEntries(extra),
+    ...(name ? { [CARDHOLDER_NAME_KEY]: name } : {}),
+  };
+}
+
+function sameTotp(a: TotpConfig | null, b: TotpConfig | null) {
+  return a === b || (a !== null && b !== null && toOtpUri(a) === toOtpUri(b));
+}
 
 interface EntryEditorProps {
   entryId: string | null;
@@ -57,13 +83,10 @@ function SelectedEntryEditor({ entryId, groupId, groups, clearSecs, pwgen, onCha
   const [showPass, setShowPass] = useState(false);
   const [showCardNumber, setShowCardNumber] = useState(false);
   const [expires, setExpires] = useState<number | null>(null);
-  // Keep stored line endings until an intentional edit; textareas display CRLF/CR as LF.
-  const [rawNotes, setRawNotes] = useState('');
-  const notesBaseline = rawNotes.replace(/\r\n?/g, '\n');
+  const [applied, setApplied] = useState<AppliedEntry | null>(null);
+  const [applying, setApplying] = useState(false);
   const [notes, setNotes] = useState('');
-  // editable additional fields + the original keys (to compute deletions/renames on save)
-  const [custom, setCustom] = useState<{ key: string; value: string }[]>([]);
-  const [origKeys, setOrigKeys] = useState<string[]>([]);
+  const [custom, setCustom] = useState<CustomField[]>([]);
   const [deleteError, setDeleteError] = useState('');
   const [saveError, setSaveError] = useState('');
   const [opts, setOpts] = useState<PwGenOpts>(pwgen);
@@ -77,12 +100,17 @@ function SelectedEntryEditor({ entryId, groupId, groups, clearSecs, pwgen, onCha
   const [totpError, setTotpError] = useState('');
   const [scanningTotp, setScanningTotp] = useState(false);
   const [scanTotpError, setScanTotpError] = useState('');
-  const [selectedGroupId, setSelectedGroupId] = useState(groupId ?? '');
+  const [group, setGroup] = useState({ applied: groupId ?? '', selected: groupId ?? '' });
+  const selectedGroupId = group.selected;
   const scanVersionRef = useRef(0);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const noClass = !opts.lower && !opts.upper && !opts.digits && !opts.symbols;
   const { copy, state: clipState, cancel } = useClipboardTimer(clearSecs);
-  useEffect(() => { setSelectedGroupId(groupId ?? ''); }, [entryId, groupId]);
+  useEffect(() => {
+    const id = groupId ?? '';
+    // A tree refresh confirming a move must not overwrite a newer group selection.
+    setGroup(current => current.applied === id ? current : { applied: id, selected: id });
+  }, [groupId]);
   useEffect(() => {
     if (entryId === null) return;
     const isAlive = captureLifetime();
@@ -111,14 +139,19 @@ function SelectedEntryEditor({ entryId, groupId, groups, clearSecs, pwgen, onCha
         if (totpResult.config !== null) toOtpUri(totpResult.config);
         const fields = loaded.fields.filter(f => f.key !== CARDHOLDER_NAME_KEY && f.key !== 'Notes')
           .map(f => ({ key: f.key, value: f.value }));
-        const keys = loaded.fields.map(f => f.key).filter(key => key !== 'Notes');
-        setRawNotes(notesResult.notes);
-        setNotes(notesResult.notes.replace(/\r\n?/g, '\n'));
+        const name = loaded.fields.find(f => f.key === CARDHOLDER_NAME_KEY)?.value ?? '';
+        // Textareas display CRLF/CR as LF. Omit unchanged Notes to preserve the stored line endings.
+        const displayedNotes = notesResult.notes.replace(/\r\n?/g, '\n');
+        setApplied({
+          fields: entryFields(loaded, loaded.isCard, name, fields),
+          originalKeys: loaded.fields.map(f => f.key).filter(key => key !== 'Notes'),
+          notes: displayedNotes, expires: loaded.expires, totp: totpResult.config,
+        });
+        setNotes(displayedNotes);
         setExpires(loaded.expires);
         setIsCard(loaded.isCard);
-        setCardholderName(loaded.fields.find(f => f.key === CARDHOLDER_NAME_KEY)?.value ?? '');
+        setCardholderName(name);
         setCustom(fields);
-        setOrigKeys(keys);
         setAttachments(loaded.attachments);
         setInitialTotp(totpResult.config);
         setTotp(totpResult.config);
@@ -258,49 +291,42 @@ function SelectedEntryEditor({ entryId, groupId, groups, clearSecs, pwgen, onCha
       if (isAlive() && scanVersion === scanVersionRef.current) setScanningTotp(false);
     }
   }
+
+  const draftFields = entryFields(e, isCard, cardholderName, custom);
+  const notesChanged = notes !== (applied?.notes ?? '');
+  const changed = applied && (notesChanged || selectedGroupId !== group.applied || expires !== applied.expires
+    || !sameTotp(totp, applied.totp)
+    || Object.keys(draftFields).length !== Object.keys(applied.fields).length
+    || Object.entries(draftFields).some(([key, value]) => applied.fields[key] !== value));
+  const saveDisabled = !!totpError || applying || (entryId !== null && !changed);
+
   async function save() {
     const isAlive = captureLifetime();
-    if (!isAlive() || !e || (entryId !== null && e.id !== entryId)) return;
+    if (saveDisabled || !isAlive() || !e || (entryId !== null && e.id !== entryId)) return;
     setSaveError('');
     if (!selectedGroupId) { setSaveError('Select a group.'); return; }
-    const fields: Record<string, string> = {
-      Title: e.title, UserName: e.username, URL: e.url, Password: e.password,
-      [CARD_FLAG_KEY]: isCard ? '1' : '',
-    };
-    const submittedNotes = notes;
-    if (entryId === null ? submittedNotes !== '' : submittedNotes !== notesBaseline) fields.Notes = submittedNotes;
-    const keptKeys = new Set<string>();
-    for (const f of custom) {
-      const k = f.key.trim();
-      if (k && !['Title', 'UserName', 'URL', 'Password', 'Notes', CARDHOLDER_NAME_KEY].includes(k)) { fields[k] = f.value; keptKeys.add(k); }
-    }
-    const name = cardholderName.trim();
-    if (name) { fields[CARDHOLDER_NAME_KEY] = name; keptKeys.add(CARDHOLDER_NAME_KEY); }
+    const fields = notesChanged ? { ...draftFields, Notes: notes } : draftFields;
     if (entryId === null) {
       try {
         const r = await sendToSW({ type: 'createEntry', groupId: selectedGroupId, fields, expires, ...(totp ? { totp } : {}) });
         if (!isAlive()) return;
-        if (r.ok) {
-          setRawNotes(submittedNotes);
-          onCreated?.(r.entryId, selectedGroupId);
-        }
+        if (r.ok) onCreated?.(r.entryId, selectedGroupId);
         else setSaveError(r.error);
       } catch { if (isAlive()) setSaveError('Could not create entry.'); }
       return;
     }
-    const removeKeys = origKeys.filter(k => !keptKeys.has(k));
+    if (!applied) return;
+    const removeKeys = applied.originalKeys.filter(key => !Object.hasOwn(draftFields, key));
+    setApplying(true);
     try {
       const result = await sendToSW({ type: 'updateEntry', entryId: e.id, fields, expires, removeKeys, totp, groupId: selectedGroupId });
       if (!isAlive()) return;
       if (!result.ok) { setSaveError(result.error); return; }
     } catch { if (isAlive()) setSaveError('Could not update entry.'); return; }
-    // Sync origKeys to what was just persisted: Apply Changes doesn't trigger a
-    // getEntry refetch (onChanged only reloads the tree), so without this a field
-    // added on one Apply-changes click can never be removed by a later one — its
-    // key never enters `fields` (once cleared) nor `removeKeys` (stale origKeys).
-    setOrigKeys([...keptKeys]);
-    // Advance only to the accepted value; keep any newer draft typed during the request.
-    if (fields.Notes !== undefined) setRawNotes(submittedNotes);
+    finally { if (isAlive()) setApplying(false); }
+    // Only the submitted values were accepted. Edits made during the request stay pending.
+    setApplied({ fields: draftFields, originalKeys: Object.keys(draftFields), notes, expires, totp });
+    setGroup(current => ({ ...current, applied: selectedGroupId }));
     onChanged(selectedGroupId);
   }
   async function del() {
@@ -427,7 +453,7 @@ function SelectedEntryEditor({ entryId, groupId, groups, clearSecs, pwgen, onCha
             <div>
               <label className="section-title block" htmlFor="entry-group">Group</label>
               <select id="entry-group" className="input w-full" value={selectedGroupId}
-                onChange={event => setSelectedGroupId(event.target.value)}>
+                onChange={event => setGroup({ ...group, selected: event.target.value })}>
                 {groups.map(group => (
                   <option key={group.groupId} value={group.groupId}>
                     {'\u00A0\u00A0'.repeat(group.depth) + group.name}
@@ -469,7 +495,9 @@ function SelectedEntryEditor({ entryId, groupId, groups, clearSecs, pwgen, onCha
               value={expires != null ? toLocalInput(expires) : ''}
               onChange={ev => {
                 const v = ev.target.value;
-                setExpires(v ? new Date(v).getTime() : null);
+                // Restoring the displayed minute also restores any seconds stored in KeePass.
+                if (applied?.expires != null && v === toLocalInput(applied.expires)) setExpires(applied.expires);
+                else setExpires(v ? new Date(v).getTime() : null);
               }} />
             {expires != null && (
               <button className="icon-btn" aria-label="Clear expiry" title="Clear expiry" onClick={() => setExpires(null)}>
@@ -489,7 +517,7 @@ function SelectedEntryEditor({ entryId, groupId, groups, clearSecs, pwgen, onCha
         {saveError && <p className="alert-error mb-3" role="alert">{saveError}</p>}
 
         <div className="flex items-center gap-2">
-          <button className="btn-primary mt-1" disabled={!!totpError} onClick={save}>
+          <button className="btn-primary mt-1" disabled={saveDisabled} onClick={save}>
             <Check size={15} /> {entryId === null ? 'Create' : 'Apply changes'}
           </button>
           {entryId !== null && (

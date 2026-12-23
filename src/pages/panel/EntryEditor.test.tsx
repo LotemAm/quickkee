@@ -127,6 +127,7 @@ test('changes an existing entry group through the same update request', async ()
     type: 'updateEntry', entryId: 'entry-1', groupId: 'root',
   })));
   expect(onChanged).toHaveBeenCalledWith('root');
+  expect(screen.getByRole('button', { name: 'Apply changes' })).toBeDisabled();
 });
 
 function deferred<T>() {
@@ -162,6 +163,7 @@ test.each(['createEntry', 'updateEntry'])('%s reply cannot invoke parent callbac
     groups={[{ groupId: 'group-1', name: 'Sites', depth: 0 }]}
     pwgen={{ length: 20, lower: true, upper: true, digits: true, symbols: true }}
     onChanged={onChanged} onCreated={onCreated} onDeleted={vi.fn()} onClose={vi.fn()} />);
+  if (type === 'updateEntry') fireEvent.change(await screen.findByLabelText('Username'), { target: { value: 'edited' } });
   fireEvent.click(await screen.findByRole('button', { name: type === 'createEntry' ? 'Create' : 'Apply changes' }));
   await waitFor(() => expect(mocks.sendToSW.mock.calls.some(([request]) => request.type === type)).toBe(true));
   view.unmount();
@@ -196,6 +198,105 @@ function entryMutations() {
   return mocks.sendToSW.mock.calls.map(([request]) => request)
     .filter(request => ['createEntry', 'updateEntry', 'save'].includes(request.type));
 }
+
+test('Apply changes tracks edits and reversions, ignoring display options and empty fields', async () => {
+  replyWithNotes('one\r\ntwo');
+  const view = render(editor('entry-1'));
+  const apply = await screen.findByRole('button', { name: 'Apply changes' });
+  expect(apply).toBeDisabled();
+  fireEvent.click(screen.getByRole('button', { name: 'Show Password' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Add field' }));
+  fireEvent.click(screen.getByText('More'));
+  expect(apply).toBeDisabled();
+  for (const input of [
+    screen.getByDisplayValue('Acme'), screen.getByLabelText('Username'), screen.getByDisplayValue('secret'),
+    screen.getByDisplayValue('https://example.com'), screen.getByLabelText('Notes', { exact: true }),
+  ]) {
+    const original = (input as HTMLInputElement).value;
+    fireEvent.change(input, { target: { value: 'edited' } });
+    expect(apply).toBeEnabled();
+    fireEvent.change(input, { target: { value: original } });
+    expect(apply).toBeDisabled();
+  }
+  fireEvent.change(screen.getByLabelText('Group'), { target: { value: 'group-2' } });
+  expect(apply).toBeEnabled();
+  fireEvent.change(screen.getByLabelText('Group'), { target: { value: 'group-1' } });
+  expect(apply).toBeDisabled();
+  fireEvent.change(view.container.querySelector('input[type="datetime-local"]')!, { target: { value: '2030-01-02T03:04' } });
+  expect(apply).toBeEnabled();
+  fireEvent.click(screen.getByRole('button', { name: 'Clear expiry' }));
+  expect(apply).toBeDisabled();
+  fireEvent.click(screen.getByRole('button', { name: 'Credit card' }));
+  expect(apply).toBeEnabled();
+  fireEvent.click(screen.getByRole('button', { name: 'Login' }));
+  expect(apply).toBeDisabled();
+  fireEvent.click(apply);
+  expect(entryMutations()).toEqual([]);
+});
+
+test('cardholder and additional fields compare trimmed names and keep track of applied deletions', async () => {
+  const onChanged = vi.fn();
+  render(editor('entry-1', { onChanged }));
+  const apply = await screen.findByRole('button', { name: 'Apply changes' });
+  fireEvent.click(screen.getByRole('button', { name: 'Credit card' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Add field' }));
+  fireEvent.change(screen.getByPlaceholderText('Name'), { target: { value: ' Reference ' } });
+  fireEvent.change(screen.getByPlaceholderText('Value'), { target: { value: '123' } });
+  fireEvent.click(apply);
+  await waitFor(() => expect(onChanged).toHaveBeenCalledOnce());
+  fireEvent.change(screen.getByPlaceholderText('Name'), { target: { value: 'Reference' } });
+  expect(apply).toBeDisabled();
+  fireEvent.change(screen.getByLabelText('Cardholder Name'), { target: { value: 'Alice' } });
+  expect(apply).toBeEnabled();
+  fireEvent.change(screen.getByLabelText('Cardholder Name'), { target: { value: ' ' } });
+  expect(apply).toBeDisabled();
+  fireEvent.change(screen.getByPlaceholderText('Value'), { target: { value: '456' } });
+  expect(apply).toBeEnabled();
+  fireEvent.change(screen.getByPlaceholderText('Value'), { target: { value: '123' } });
+  expect(apply).toBeDisabled();
+  fireEvent.click(screen.getByRole('button', { name: 'Remove field' }));
+  expect(apply).toBeEnabled();
+  fireEvent.click(apply);
+  await waitFor(() => expect(onChanged).toHaveBeenCalledTimes(2));
+  expect(entryMutations()[1].removeKeys).toEqual(['Reference']);
+  expect(apply).toBeDisabled();
+});
+
+test('restoring the displayed expiry keeps the original seconds and reserved fields cannot create changes', async () => {
+  const original = mocks.sendToSW.getMockImplementation()!;
+  const expires = new Date(2030, 0, 2, 3, 4, 56).getTime();
+  mocks.sendToSW.mockImplementation((request: { type: string }) => request.type === 'getEntry'
+    ? { ok: true, entry: { ...entry('A'), expires } } : original(request));
+  const view = render(editor('A'));
+  const apply = await screen.findByRole('button', { name: 'Apply changes' });
+  fireEvent.click(screen.getByRole('button', { name: 'Clear expiry' }));
+  expect(apply).toBeEnabled();
+  fireEvent.change(view.container.querySelector('input[type="datetime-local"]')!, { target: { value: '2030-01-02T03:04' } });
+  expect(apply).toBeDisabled();
+  fireEvent.click(screen.getByRole('button', { name: 'Add field' }));
+  fireEvent.change(screen.getByPlaceholderText('Name'), { target: { value: ' otp ' } });
+  expect(apply).toBeDisabled();
+});
+
+test('Apply compares authenticator settings by value and blocks invalid input', async () => {
+  const original = mocks.sendToSW.getMockImplementation()!;
+  mocks.sendToSW.mockImplementation((request: { type: string }) => request.type === 'getTotpConfig'
+    ? { ok: true, config: scannedConfig } : original(request));
+  render(editor('entry-1'));
+  const apply = await screen.findByRole('button', { name: 'Apply changes' });
+  fireEvent.click(screen.getByRole('button', { name: 'TOTP settings' }));
+  const input = screen.getByLabelText('TOTP setup key or URI') as HTMLInputElement;
+  const uri = input.value;
+  expect(apply).toBeDisabled();
+  fireEvent.change(screen.getByLabelText('Period'), { target: { value: '60' } });
+  expect(apply).toBeEnabled();
+  fireEvent.change(input, { target: { value: uri } });
+  expect(apply).toBeDisabled();
+  fireEvent.change(input, { target: { value: '?' } });
+  expect(apply).toBeDisabled();
+  fireEvent.change(input, { target: { value: '' } });
+  expect(apply).toBeEnabled();
+});
 
 test('Notes is the first section in collapsed More and applies the exact multiline draft', async () => {
   replyWithNotes('Saved\r\nשלום\rnote');
@@ -287,6 +388,8 @@ test.each(['', '  \n\t '])('editing Notes to %j writes it once and advances the 
   await waitFor(() => expect(onChanged).toHaveBeenCalledTimes(1));
   expect(entryMutations()[0].fields.Notes).toBe(draft);
   expect(entryMutations()[0].removeKeys).not.toContain('Notes');
+  expect(screen.getByRole('button', { name: 'Apply changes' })).toBeDisabled();
+  fireEvent.change(screen.getByLabelText('Username'), { target: { value: 'edited' } });
   fireEvent.click(screen.getByRole('button', { name: 'Apply changes' }));
   await waitFor(() => expect(onChanged).toHaveBeenCalledTimes(2));
   expect(entryMutations()).toHaveLength(2);
@@ -350,16 +453,16 @@ test('a successful apply advances only to its submitted Notes while keeping a ne
   fireEvent.change(notes, { target: { value: 'submitted' } });
   fireEvent.click(screen.getByRole('button', { name: 'Apply changes' }));
   fireEvent.change(notes, { target: { value: 'newer\nlocal draft' } });
+  expect(screen.getByRole('button', { name: 'Apply changes' })).toBeDisabled();
   await act(async () => { pending.resolve({ ok: true }); });
+  expect(screen.getByRole('button', { name: 'Apply changes' })).toBeEnabled();
   expect(notes).toHaveValue('newer\nlocal draft');
   expect(entryMutations()[0].fields.Notes).toBe('submitted');
   fireEvent.click(screen.getByRole('button', { name: 'Apply changes' }));
   await waitFor(() => expect(onChanged).toHaveBeenCalledTimes(2));
   expect(entryMutations()[1].fields.Notes).toBe('newer\nlocal draft');
-  fireEvent.click(screen.getByRole('button', { name: 'Apply changes' }));
-  await waitFor(() => expect(onChanged).toHaveBeenCalledTimes(3));
-  expect(entryMutations()).toHaveLength(3);
-  expect(entryMutations()[2].fields).not.toHaveProperty('Notes');
+  expect(screen.getByRole('button', { name: 'Apply changes' })).toBeDisabled();
+  expect(entryMutations()).toHaveLength(2);
 });
 
 test('Notes cannot be overwritten or removed through Additional fields', async () => {
@@ -368,6 +471,8 @@ test('Notes cannot be overwritten or removed through Additional fields', async (
   fireEvent.click(screen.getByRole('button', { name: 'Add field' }));
   fireEvent.change(screen.getByPlaceholderText('Name'), { target: { value: ' Notes ' } });
   fireEvent.change(screen.getByPlaceholderText('Value'), { target: { value: 'wrong place' } });
+  expect(screen.getByRole('button', { name: 'Apply changes' })).toBeDisabled();
+  fireEvent.change(screen.getByLabelText('Username'), { target: { value: 'edited' } });
   fireEvent.click(screen.getByRole('button', { name: 'Apply changes' }));
   await waitFor(() => expect(entryMutations()).toHaveLength(1));
   expect(entryMutations()[0].fields).not.toHaveProperty('Notes');
@@ -454,6 +559,8 @@ test.each(['entry first', 'TOTP first'])('selection hides all old fields and wai
   expect(screen.getByDisplayValue('B')).toBeInTheDocument();
   expect(screen.getByDisplayValue('B-password')).toHaveAttribute('type', 'password');
   expect(screen.getByText('More').closest('details')).not.toHaveAttribute('open');
+  expect(screen.getByRole('button', { name: 'Apply changes' })).toBeDisabled();
+  fireEvent.change(screen.getByLabelText('Username'), { target: { value: 'edited' } });
   fireEvent.click(screen.getByRole('button', { name: 'Apply changes' }));
   await waitFor(() => expect(mocks.sendToSW).toHaveBeenCalledWith(expect.objectContaining({
     type: 'updateEntry', entryId: 'B', totp: scannedConfig,
@@ -484,6 +591,7 @@ test.each(['B', 'A', null])('late A entry and TOTP loads cannot overwrite a repl
   expect(screen.queryByDisplayValue('stale')).not.toBeInTheDocument();
   expect(screen.queryByDisplayValue('stale-B')).not.toBeInTheDocument();
   expect(screen.getByRole('button', { name: 'Add Authenticator code' })).toBeInTheDocument();
+  if (target !== null) fireEvent.change(screen.getByLabelText('Username'), { target: { value: 'edited' } });
   fireEvent.click(screen.getByRole('button', { name: target === null ? 'Create' : 'Apply changes' }));
   await waitFor(() => expect(mocks.sendToSW).toHaveBeenCalledWith(expect.objectContaining({
     type: target === null ? 'createEntry' : 'updateEntry',
@@ -515,6 +623,7 @@ test.each([
   await act(async () => { loads[3].reply.resolve({ ok: true, config: scannedConfig }); });
   expectNoEditorActions();
   await act(async () => { loads[2].reply.resolve({ ok: true, entry: entry('A') }); });
+  fireEvent.change(screen.getByLabelText('Username'), { target: { value: 'edited' } });
   fireEvent.click(screen.getByRole('button', { name: 'Apply changes' }));
   await waitFor(() => expect(mocks.sendToSW).toHaveBeenCalledWith(expect.objectContaining({
     type: 'updateEntry', entryId: 'A', totp: scannedConfig, fields: expect.objectContaining({ Title: 'A' }),
@@ -533,6 +642,7 @@ test('rejected loads can retry while the abandoned companion request is still pe
     loads[3].reply.resolve({ ok: true, config: null });
     loads[1].reply.resolve({ ok: true, config: scannedConfig });
   });
+  fireEvent.change(screen.getByLabelText('Username'), { target: { value: 'edited' } });
   fireEvent.click(screen.getByRole('button', { name: 'Apply changes' }));
   expect(mocks.sendToSW).toHaveBeenCalledWith(expect.objectContaining({ type: 'updateEntry', entryId: 'A', totp: null }));
 });
@@ -601,6 +711,7 @@ test.each(['selection', 'unmount'])('late password generation is inert after %s'
   expect(screen.queryByDisplayValue('stale generated')).not.toBeInTheDocument();
   if (replacement === 'selection') {
     expect(screen.getByDisplayValue('B-password')).toHaveAttribute('type', 'password');
+    fireEvent.change(screen.getByLabelText('Username'), { target: { value: 'edited' } });
     fireEvent.click(screen.getByRole('button', { name: 'Apply changes' }));
     expect(mocks.sendToSW).toHaveBeenCalledWith(expect.objectContaining({
       type: 'updateEntry', entryId: 'B', fields: expect.objectContaining({ Title: 'B', Password: 'B-password' }),
@@ -667,6 +778,7 @@ test.each(['createEntry', 'updateEntry', 'deleteEntry', 'addAttachment', 'remove
     fireEvent.change(view.container.querySelector('input[type="file"]')!, { target: { files: [file] } });
   } else {
     if (type === 'removeAttachment') fireEvent.click(screen.getByText('More'));
+    if (type === 'updateEntry') fireEvent.change(screen.getByLabelText('Username'), { target: { value: 'edited' } });
     const name = { createEntry: 'Create', updateEntry: 'Apply changes', deleteEntry: 'Delete entry', removeAttachment: 'Remove old.txt' }[type];
     fireEvent.click(screen.getByRole('button', { name }));
   }

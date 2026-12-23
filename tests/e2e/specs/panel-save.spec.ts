@@ -33,8 +33,10 @@ test('panel: edit an entry, Save, and verify via kdbxweb re-read', async ({ cont
   await expect(entryBtn).toBeVisible();
   await entryBtn.click();
 
-  // Wait for the Apply changes button to confirm EntryEditor has mounted.
-  await panel.getByRole('button', { name: 'Apply changes' }).waitFor();
+  const apply = panel.getByRole('button', { name: 'Apply changes' });
+  const saveBtn = panel.getByRole('button', { name: /^Sav/ });
+  await expect(apply).toBeDisabled();
+  await expect(saveBtn).toBeDisabled();
 
   // A plain positional locator (input.nth(2)) is fragile: the panel's own
   // search box is the first <input> on the page, ahead of EntryEditor's
@@ -44,16 +46,26 @@ test('panel: edit an entry, Save, and verify via kdbxweb re-read', async ({ cont
 
   // Wait for the entry data to load from the SW (password field will be non-empty).
   await expect(pwInput).not.toHaveValue('');
+  const original = await pwInput.inputValue();
+  await pwInput.fill('temporary edit');
+  await expect(apply).toBeEnabled();
+  await expect(saveBtn).toBeDisabled();
+  await pwInput.fill(original);
+  await expect(apply).toBeDisabled();
+  await expect(saveBtn).toBeDisabled();
 
   await pwInput.fill('edited-pass-123');
   await expect(pwInput).toHaveValue('edited-pass-123');
-  await panel.getByRole('button', { name: 'Apply changes' }).click();
+  await apply.click();
 
   // Dirty indicator: the Save button now reads "Save *"; click it and it clears.
-  const saveBtn = panel.getByRole('button', { name: /Save/ });
   await expect(saveBtn).toContainText('Save *');
+  await expect(apply).toBeDisabled();
+  await expect(saveBtn).toBeEnabled();
   await saveBtn.click();
-  await expect(saveBtn).not.toContainText('Save *');
+  await expect(saveBtn).toContainText('Saved');
+  await expect(saveBtn).toBeDisabled();
+  await expect(apply).toBeDisabled();
 
   // KeePassXC equivalent: re-read the .kdbx and confirm the new password persisted.
   await expect.poll(async () => {

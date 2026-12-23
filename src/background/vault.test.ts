@@ -272,6 +272,49 @@ test('failed edits and a no-op move cannot advance the mutation version', async 
   expect(v.mutationVersion).toBe(version); expect(v.dirty).toBe(false);
 });
 
+test('unchanged panel updates leave the database clean and preserve modification times', async () => {
+  const v = new Vault(); const session = await v.open(fixture(), 'correct horse', null);
+  const group = v['db']!.getDefaultGroup();
+  const id = v.createEntry(group.uuid.id, { Title: 'Login', Password: 'secret', Extra: 'value' });
+  const stored = group.entries.find(entry => entry.uuid.id === id)!;
+  v.acknowledgeCached(session, v.mutationVersion);
+  const version = v.mutationVersion;
+  const entryTime = stored.times.lastModTime;
+  const groupTime = group.times.lastModTime;
+  v.updateGroup(group.uuid.id, { Name: group.name! });
+  v.updateEntry(id, {
+    Title: 'Login', UserName: '', URL: '', Password: 'secret', [CARD_FLAG_KEY]: '', Extra: 'value',
+  }, null, ['missing'], null, group.uuid.id);
+  expect(stored.times.lastModTime).toBe(entryTime);
+  expect(group.times.lastModTime).toBe(groupTime);
+  expect(v.mutationVersion).toBe(version);
+  expect(v.dirty).toBe(false);
+
+  v.updateEntry(id, { Empty: '' });
+  expect(v.dirty).toBe(true);
+  v.acknowledgeCached(session, v.mutationVersion);
+  v.updateEntry(id, {}, undefined, ['Empty']);
+  expect(v.dirty).toBe(true);
+});
+
+test('reapplying the same expiry, authenticator and attachment does not require a save', async () => {
+  const v = new Vault(); const session = await v.open(fixture(), 'correct horse', null);
+  const config = { secret: 'JBSWY3DPEHPK3PXP', algorithm: 'SHA1' as const, digits: 6, period: 30 };
+  const expiry = Date.now() + 60_000;
+  const id = v.createEntry(v.getTree().groupId, { Title: 'Login' }, config, expiry);
+  await v.addAttachment(id, 'note', bytesOf('content'));
+  const version = v.mutationVersion;
+  v.acknowledgeCached(session, version);
+  v.updateEntry(id, {}, expiry, [], { ...config });
+  v.setTotpConfig(id, config);
+  v.importTotp([{ keyId: 'same', config, destination: { type: 'existing', entryId: id } }]);
+  await v.addAttachment(id, 'note', bytesOf('content'));
+  expect(v.mutationVersion).toBe(version);
+  expect(v.dirty).toBe(false);
+  v.updateEntry(id, {}, null);
+  expect(v.dirty).toBe(true);
+});
+
 test.each(['lock', 'replacement'] as const)('attachment hashing cannot modify or clean a database after %s', async action => {
   const v = new Vault(); await v.open(fixture(), 'correct horse', null);
   const id = v.entriesForUrl('https://github.com')[0].id;

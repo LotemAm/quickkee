@@ -117,6 +117,29 @@ test('opens a health finding in the existing Vault editor and containing group',
   expect(mocks.sendToSW.mock.calls.filter(([request]) => request.type === 'getTree')).toHaveLength(2);
 });
 
+test('Save waits for refreshed database status and permits retry when changes remain', async () => {
+  const status = Promise.withResolvers<void>();
+  mocks.refresh.mockReturnValueOnce(status.promise);
+  const view = render(<Panel />);
+  const save = await screen.findByRole('button', { name: 'Saved' });
+  expect(save).toBeDisabled();
+  mocks.dirty = true;
+  view.rerender(<Panel />);
+  expect(save).toBeEnabled();
+  mocks.sendToSW.mockRejectedValueOnce(new Error('Save interrupted'));
+  fireEvent.click(save);
+  await waitFor(() => expect(mocks.refresh).toHaveBeenCalled());
+  expect(save).toBeDisabled();
+  await act(async () => { status.resolve(); });
+  expect(save).toBeEnabled();
+  expect(save).toHaveTextContent('Save failed');
+  fireEvent.click(save);
+  mocks.dirty = false;
+  view.rerender(<Panel />);
+  await waitFor(() => expect(save).toHaveTextContent('Saved'));
+  expect(save).toBeDisabled();
+});
+
 test('shows the last successful save time in the Saved button tooltip', async () => {
   mocks.dirty = true;
   const toLocaleString = vi.spyOn(Date.prototype, 'toLocaleString').mockReturnValue('local date and time');

@@ -265,13 +265,16 @@ function UnlockedPanel({ dirty, refresh, unlockNotice }: {
   async function save() {
     const isAlive = captureLifetime();
     setSaving(true);
-    const r = await sendToSW({ type: 'save' });
+    const r = await sendToSW({ type: 'save' }).catch(() => ({ ok: false as const }));
+    if (!isAlive()) return;
+    // Wait for the vault's current dirty state before allowing another save.
+    await refresh();
     if (!isAlive()) return;
     const problem = r.ok ? r.syncProblem ?? null : null;
     setSaved(!r.ok ? 'Save failed' : problem ? 'Saved on this device only' : 'Saved');
     setSaveProblem(problem);
     if (r.ok) setLastSavedAt(new Date());
-    void refresh(); setSaving(false);
+    setSaving(false);
     if (savedTimer.current !== null) clearTimeout(savedTimer.current);
     savedTimer.current = setTimeout(() => { setSaved(''); setSaveProblem(null); }, problem ? 6000 : 2000);
   }
