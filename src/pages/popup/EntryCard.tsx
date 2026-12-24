@@ -4,6 +4,7 @@ import type { EntrySummary, EntryView } from '../../shared/entry';
 import { sendToSW } from '../../shared/messages';
 import { requestOpenEntry } from '../../shared/openEntry';
 import { maskCardNumber } from '../../shared/cardMask';
+import { formatExpiry } from '../../shared/expiry';
 import { TotpCodeDisplay } from '../../shared/TotpSetup';
 import { useSessionLifetime } from '../../shared/useSessionLifetime';
 
@@ -123,7 +124,7 @@ export function EntryCard({ entry, tabId, onCopy, groupName }: {
         {details.expires != null && (
           <div className="flex justify-between items-center text-sm">
             <span style={{ color: 'var(--text-muted)' }}>Expires</span>
-            <span>{new Date(details.expires).toLocaleDateString()}</span>
+            <span>{formatExpiry(details.expires, details.isCard)}</span>
           </div>
         )}
         {details.fields.map(f => (

@@ -3,6 +3,7 @@ import { registerArgon2 } from './crypto';
 import { registerXmlParser } from './xml';
 import { parseEntryUrl, parsePageUrl, keysMatch, type EntryUrlKey } from './matcher';
 import type { EntryView, EntryField, TreeNode, EntrySummary, AttachmentMeta } from '../shared/entry';
+import { isPastExpiry } from '../shared/expiry';
 import {
   CARD_FLAG_KEY, STANDARD_ENTRY_KEYS, TOTP_KEYS, OTP_FIELD_KEY, TOTP_SEED_KEY, TOTP_SETTINGS_KEY,
   KP_TOTP_SECRET_KEY, KP_TOTP_ALGORITHM_KEY, KP_TOTP_LENGTH_KEY, KP_TOTP_PERIOD_KEY,
@@ -169,7 +170,7 @@ export class Vault {
 
   private isExpired(e: kdbxweb.KdbxEntry, now = Date.now()): boolean {
     return e.times.expires === true && e.times.expiryTime
-      ? e.times.expiryTime.getTime() < now
+      ? isPastExpiry(e.times.expiryTime.getTime(), str(e.fields.get(CARD_FLAG_KEY)) === '1', now)
       : false;
   }
 

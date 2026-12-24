@@ -862,7 +862,7 @@ test('changing creation group resets card fields, expiry, TOTP, custom fields an
   fireEvent.click(screen.getByRole('button', { name: 'Show CVV' }));
   fireEvent.click(screen.getByRole('button', { name: 'Add field' }));
   fireEvent.change(screen.getByPlaceholderText('Name'), { target: { value: 'Private field' } });
-  fireEvent.change(view.container.querySelector('input[type="datetime-local"]')!, { target: { value: '2030-01-02T03:04' } });
+  fireEvent.change(screen.getByLabelText('Card Expiry'), { target: { value: '2030-01' } });
   fireEvent.click(screen.getByRole('button', { name: 'Add Authenticator code' }));
   fireEvent.change(screen.getByLabelText('TOTP setup key or URI'), { target: { value: '?' } });
   expect(screen.getByRole('button', { name: 'Create' })).toBeDisabled();
@@ -918,8 +918,42 @@ test.each(['selected', 'clear button', 'empty input', 'untouched'] as const)(
   },
 );
 
+test('card expiry edits by month, keeps an unedited stored time and saves the first of the month', async () => {
+  const original = mocks.sendToSW.getMockImplementation()!;
+  const expires = new Date(2030, 0, 20, 3, 4, 56).getTime();
+  mocks.sendToSW.mockImplementation((request: { type: string }) => request.type === 'getEntry'
+    ? { ok: true, entry: { ...entry('A'), isCard: true, expires } } : original(request));
+  render(editor('A'));
+  const apply = await screen.findByRole('button', { name: 'Apply changes' });
+  const input = screen.getByLabelText('Card Expiry');
+  expect(input).toHaveAttribute('type', 'month');
+  expect(input).toHaveValue('2030-01');
+  expect(apply).toBeDisabled();
+  fireEvent.change(input, { target: { value: '2031-02' } });
+  expect(apply).toBeEnabled();
+  fireEvent.change(input, { target: { value: '2030-01' } });
+  expect(apply).toBeDisabled();
+  fireEvent.change(input, { target: { value: '2031-02' } });
+  fireEvent.click(apply);
+  await waitFor(() => expect(mocks.sendToSW).toHaveBeenCalledWith(expect.objectContaining({
+    type: 'updateEntry', expires: new Date(2031, 1, 1).getTime(),
+  })));
+  await waitFor(() => expect(apply).toBeDisabled());
+});
+
+test('a full expiry date entered before switching to credit card is saved as the first of its month', () => {
+  render(editor(null));
+  fireEvent.change(screen.getByLabelText('Expiry date'), { target: { value: '2030-06-15T12:34' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Credit card' }));
+  expect(screen.getByLabelText('Card Expiry')).toHaveValue('2030-06');
+  fireEvent.click(screen.getByRole('button', { name: 'Create' }));
+  expect(mocks.sendToSW).toHaveBeenCalledWith(expect.objectContaining({
+    type: 'createEntry', expires: new Date(2030, 5, 1).getTime(),
+  }));
+});
+
 test('creation carries Notes and expiry together with card, custom and TOTP fields', async () => {
-  const view = render(editor(null));
+  render(editor(null));
   fireEvent.click(screen.getByText('More'));
   fireEvent.change(screen.getByLabelText('Notes', { exact: true }), { target: { value: 'Card notes\nשלום' } });
   fireEvent.click(screen.getByRole('button', { name: 'Credit card' }));
@@ -927,13 +961,13 @@ test('creation carries Notes and expiry together with card, custom and TOTP fiel
   fireEvent.click(screen.getByRole('button', { name: 'Add field' }));
   fireEvent.change(screen.getByPlaceholderText('Name'), { target: { value: 'Reference' } });
   fireEvent.change(screen.getByPlaceholderText('Value'), { target: { value: 'keep-me' } });
-  fireEvent.change(view.container.querySelector('input[type="datetime-local"]')!, { target: { value: '2030-06-15T12:34' } });
+  fireEvent.change(screen.getByLabelText('Card Expiry'), { target: { value: '2030-06' } });
   fireEvent.click(screen.getByRole('button', { name: 'Add Authenticator code' }));
   fireEvent.click(screen.getByRole('button', { name: 'Scan page QR' }));
   await screen.findByText('123456');
   fireEvent.click(screen.getByRole('button', { name: 'Create' }));
   expect(mocks.sendToSW).toHaveBeenCalledWith(expect.objectContaining({
-    type: 'createEntry', expires: new Date(2030, 5, 15, 12, 34).getTime(), totp: scannedConfig,
+    type: 'createEntry', expires: new Date(2030, 5, 1).getTime(), totp: scannedConfig,
     fields: expect.objectContaining({ 'QK-IsCard': '1', 'Cardholder Name': 'Test Holder', Reference: 'keep-me', Notes: 'Card notes\nשלום' }),
   }));
 });

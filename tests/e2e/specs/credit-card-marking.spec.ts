@@ -47,6 +47,7 @@ test('panel: switch entry type, save, and verify persisted fields', async ({ con
   await panel.locator('div.mb-3', { hasText: 'Card Number' }).locator('input').fill('4111111111111111');
   await panel.locator('div.mb-3', { hasText: 'CVV' }).locator('input').fill('123');
   await panel.getByLabel('Cardholder Name').fill('Jane Doe');
+  await panel.getByLabel('Card Expiry').fill('2031-06');
 
   await panel.getByRole('button', { name: 'Apply changes' }).click();
   const saveBtn = panel.getByRole('button', { name: /Save/ });
@@ -66,6 +67,8 @@ test('panel: switch entry type, save, and verify persisted fields', async ({ con
   expect(pw instanceof kdbxweb.ProtectedValue ? pw.getText() : pw?.toString()).toBe('123');
   expect(e.fields.get('QK-IsCard')?.toString()).toBe('1');
   expect(e.fields.get('Cardholder Name')?.toString()).toBe('Jane Doe');
+  expect(e.times.expires).toBe(true);
+  expect(e.times.expiryTime?.getTime()).toBe(new Date(2031, 5, 1).getTime());
 
   // Reopening the entry restores its saved view.
   await panel.getByRole('button', { name: 'Close details' }).click();

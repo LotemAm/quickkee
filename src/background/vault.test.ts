@@ -1253,3 +1253,15 @@ test('getTree never decrypts passwords or custom protected fields', async () => 
   expect(seen).not.toContain('custom-sentinel-456');
   expect(seen).not.toContain('s3cr3t'); // fixture password
 });
+
+test('a card stays valid through its expiry month while a login expires at the stored time', async () => {
+  const v = new Vault(); await v.open(fixture(), 'correct horse', null);
+  const now = new Date();
+  const startOfThisMonth = new Date(now.getFullYear(), now.getMonth(), 1).getTime();
+  const root = v.getTree().groupId;
+  const create = (fields: Record<string, string>, expires: number) =>
+    v.getEntry(v.createEntry(root, { Title: 'Expiry', ...fields }, undefined, expires))!.expired;
+  expect(create({ [CARD_FLAG_KEY]: '1' }, startOfThisMonth)).toBe(false);
+  expect(create({}, startOfThisMonth)).toBe(true);
+  expect(create({ [CARD_FLAG_KEY]: '1' }, startOfThisMonth - 1)).toBe(true);
+});

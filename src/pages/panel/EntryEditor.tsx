@@ -16,13 +16,7 @@ import { scanVisibleTabForTotp } from '../popup/scanVisibleTabForTotp';
 import type { GroupOption } from '../../shared/groups';
 import { UsernameField } from '../../shared/UsernameField';
 import { useNameGenOptions } from '../../shared/namegenSettings';
-
-// epoch ms -> 'YYYY-MM-DDTHH:mm' (local) for <input type="datetime-local">
-const toLocalInput = (ms: number) => {
-  const d = new Date(ms);
-  const p = (n: number) => String(n).padStart(2, '0');
-  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}`;
-};
+import { startOfMonth, toDateTimeInput, toMonthInput } from '../../shared/expiry';
 
 const BLANK_ENTRY: EntryView = {
   id: '', title: '', username: '', url: '', password: '',
@@ -293,8 +287,11 @@ function SelectedEntryEditor({ entryId, groupId, groups, clearSecs, pwgen, onCha
   }
 
   const draftFields = entryFields(e, isCard, cardholderName, custom);
+  // Leave an unedited expiry alone so opening a card saved elsewhere does not create a change.
+  const draftExpires = isCard && expires !== null && expires !== applied?.expires ? startOfMonth(expires) : expires;
+  const toExpiryInput = isCard ? toMonthInput : toDateTimeInput;
   const notesChanged = notes !== (applied?.notes ?? '');
-  const changed = applied && (notesChanged || selectedGroupId !== group.applied || expires !== applied.expires
+  const changed = applied && (notesChanged || selectedGroupId !== group.applied || draftExpires !== applied.expires
     || !sameTotp(totp, applied.totp)
     || Object.keys(draftFields).length !== Object.keys(applied.fields).length
     || Object.entries(draftFields).some(([key, value]) => applied.fields[key] !== value));
@@ -308,7 +305,7 @@ function SelectedEntryEditor({ entryId, groupId, groups, clearSecs, pwgen, onCha
     const fields = notesChanged ? { ...draftFields, Notes: notes } : draftFields;
     if (entryId === null) {
       try {
-        const r = await sendToSW({ type: 'createEntry', groupId: selectedGroupId, fields, expires, ...(totp ? { totp } : {}) });
+        const r = await sendToSW({ type: 'createEntry', groupId: selectedGroupId, fields, expires: draftExpires, ...(totp ? { totp } : {}) });
         if (!isAlive()) return;
         if (r.ok) onCreated?.(r.entryId, selectedGroupId);
         else setSaveError(r.error);
@@ -319,13 +316,13 @@ function SelectedEntryEditor({ entryId, groupId, groups, clearSecs, pwgen, onCha
     const removeKeys = applied.originalKeys.filter(key => !Object.hasOwn(draftFields, key));
     setApplying(true);
     try {
-      const result = await sendToSW({ type: 'updateEntry', entryId: e.id, fields, expires, removeKeys, totp, groupId: selectedGroupId });
+      const result = await sendToSW({ type: 'updateEntry', entryId: e.id, fields, expires: draftExpires, removeKeys, totp, groupId: selectedGroupId });
       if (!isAlive()) return;
       if (!result.ok) { setSaveError(result.error); return; }
     } catch { if (isAlive()) setSaveError('Could not update entry.'); return; }
     finally { if (isAlive()) setApplying(false); }
     // Only the submitted values were accepted. Edits made during the request stay pending.
-    setApplied({ fields: draftFields, originalKeys: Object.keys(draftFields), notes, expires, totp });
+    setApplied({ fields: draftFields, originalKeys: Object.keys(draftFields), notes, expires: draftExpires, totp });
     setGroup(current => ({ ...current, applied: selectedGroupId }));
     onChanged(selectedGroupId);
   }
@@ -489,15 +486,17 @@ function SelectedEntryEditor({ entryId, groupId, groups, clearSecs, pwgen, onCha
         </details>
 
         <div className="mb-3">
-          <div className="section-title block">{isCard ? 'Card Expiry' : 'Expiry date'}</div>
+          <label className="section-title block" htmlFor="entry-expiry">{isCard ? 'Card Expiry' : 'Expiry date'}</label>
           <div className="flex gap-2 items-center">
-            <input className="input flex-1" type="datetime-local"
-              value={expires != null ? toLocalInput(expires) : ''}
+            {/* The browser orders month and year for the user's locale. */}
+            <input key={isCard ? 'month' : 'datetime'} id="entry-expiry" className="input flex-1"
+              type={isCard ? 'month' : 'datetime-local'}
+              value={expires != null ? toExpiryInput(expires) : ''}
               onChange={ev => {
                 const v = ev.target.value;
-                // Restoring the displayed minute also restores any seconds stored in KeePass.
-                if (applied?.expires != null && v === toLocalInput(applied.expires)) setExpires(applied.expires);
-                else setExpires(v ? new Date(v).getTime() : null);
+                // Restoring the displayed value also restores the exact time stored in KeePass.
+                if (applied?.expires != null && v === toExpiryInput(applied.expires)) setExpires(applied.expires);
+                else setExpires(v ? new Date(isCard ? `${v}-01T00:00` : v).getTime() : null);
               }} />
             {expires != null && (
               <button className="icon-btn" aria-label="Clear expiry" title="Clear expiry" onClick={() => setExpires(null)}>
