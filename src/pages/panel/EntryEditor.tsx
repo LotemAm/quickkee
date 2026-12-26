@@ -16,7 +16,7 @@ import { scanVisibleTabForTotp } from '../popup/scanVisibleTabForTotp';
 import type { GroupOption } from '../../shared/groups';
 import { UsernameField } from '../../shared/UsernameField';
 import { useNameGenOptions } from '../../shared/namegenSettings';
-import { startOfMonth, toDateTimeInput, toMonthInput } from '../../shared/expiry';
+import { cardExpiryFromMonthInput, endOfCardMonth, toDateTimeInput, toMonthInput } from '../../shared/expiry';
 
 const BLANK_ENTRY: EntryView = {
   id: '', title: '', username: '', url: '', password: '',
@@ -288,7 +288,7 @@ function SelectedEntryEditor({ entryId, groupId, groups, clearSecs, pwgen, onCha
 
   const draftFields = entryFields(e, isCard, cardholderName, custom);
   // Leave an unedited expiry alone so opening a card saved elsewhere does not create a change.
-  const draftExpires = isCard && expires !== null && expires !== applied?.expires ? startOfMonth(expires) : expires;
+  const draftExpires = isCard && expires !== null && expires !== applied?.expires ? endOfCardMonth(expires) : expires;
   const toExpiryInput = isCard ? toMonthInput : toDateTimeInput;
   const notesChanged = notes !== (applied?.notes ?? '');
   const changed = applied && (notesChanged || selectedGroupId !== group.applied || draftExpires !== applied.expires
@@ -496,7 +496,7 @@ function SelectedEntryEditor({ entryId, groupId, groups, clearSecs, pwgen, onCha
                 const v = ev.target.value;
                 // Restoring the displayed value also restores the exact time stored in KeePass.
                 if (applied?.expires != null && v === toExpiryInput(applied.expires)) setExpires(applied.expires);
-                else setExpires(v ? new Date(isCard ? `${v}-01T00:00` : v).getTime() : null);
+                else setExpires(v ? (isCard ? cardExpiryFromMonthInput(v) : new Date(v).getTime()) : null);
               }} />
             {expires != null && (
               <button className="icon-btn" aria-label="Clear expiry" title="Clear expiry" onClick={() => setExpires(null)}>

@@ -123,6 +123,15 @@ test('fillCardFields sets number, name, cvv and combined MM/YY expiry', () => {
   expect(f.exp?.value).toBe('05/29');
 });
 
+test('fillCardFields uses the UTC month and year of a canonical card expiry', () => {
+  document.body.innerHTML = `<input autocomplete="cc-exp"><input autocomplete="cc-exp-month"><input autocomplete="cc-exp-year">`;
+  const f = findCardFields(document);
+  fillCardFields(f, { number: '', name: '', cvv: '', expires: Date.parse('2027-12-31T23:59:59Z') });
+  expect(f.exp?.value).toBe('12/27');
+  expect(f.expMonth?.value).toBe('12');
+  expect(f.expYear?.value).toBe('2027');
+});
+
 test('fillCardFields splits expiry into 2-digit year field when maxlength=2', () => {
   document.body.innerHTML = `<input id="m" autocomplete="cc-exp-month"><input id="y" autocomplete="cc-exp-year" maxlength="2">`;
   const f = findCardFields(document);

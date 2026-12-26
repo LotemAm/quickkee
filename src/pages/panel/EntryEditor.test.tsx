@@ -918,7 +918,7 @@ test.each(['selected', 'clear button', 'empty input', 'untouched'] as const)(
   },
 );
 
-test('card expiry edits by month, keeps an unedited stored time and saves the first of the month', async () => {
+test('card expiry edits by month, keeps an unedited stored time and saves the UTC month-end', async () => {
   const original = mocks.sendToSW.getMockImplementation()!;
   const expires = new Date(2030, 0, 20, 3, 4, 56).getTime();
   mocks.sendToSW.mockImplementation((request: { type: string }) => request.type === 'getEntry'
@@ -936,19 +936,19 @@ test('card expiry edits by month, keeps an unedited stored time and saves the fi
   fireEvent.change(input, { target: { value: '2031-02' } });
   fireEvent.click(apply);
   await waitFor(() => expect(mocks.sendToSW).toHaveBeenCalledWith(expect.objectContaining({
-    type: 'updateEntry', expires: new Date(2031, 1, 1).getTime(),
+    type: 'updateEntry', expires: Date.parse('2031-02-28T23:59:59Z'),
   })));
   await waitFor(() => expect(apply).toBeDisabled());
 });
 
-test('a full expiry date entered before switching to credit card is saved as the first of its month', () => {
+test('a full expiry date entered before switching to credit card is saved as its UTC month-end', () => {
   render(editor(null));
   fireEvent.change(screen.getByLabelText('Expiry date'), { target: { value: '2030-06-15T12:34' } });
   fireEvent.click(screen.getByRole('button', { name: 'Credit card' }));
   expect(screen.getByLabelText('Card Expiry')).toHaveValue('2030-06');
   fireEvent.click(screen.getByRole('button', { name: 'Create' }));
   expect(mocks.sendToSW).toHaveBeenCalledWith(expect.objectContaining({
-    type: 'createEntry', expires: new Date(2030, 5, 1).getTime(),
+    type: 'createEntry', expires: Date.parse('2030-06-30T23:59:59Z'),
   }));
 });
 
@@ -967,7 +967,7 @@ test('creation carries Notes and expiry together with card, custom and TOTP fiel
   await screen.findByText('123456');
   fireEvent.click(screen.getByRole('button', { name: 'Create' }));
   expect(mocks.sendToSW).toHaveBeenCalledWith(expect.objectContaining({
-    type: 'createEntry', expires: new Date(2030, 5, 1).getTime(), totp: scannedConfig,
+    type: 'createEntry', expires: Date.parse('2030-06-30T23:59:59Z'), totp: scannedConfig,
     fields: expect.objectContaining({ 'QK-IsCard': '1', 'Cardholder Name': 'Test Holder', Reference: 'keep-me', Notes: 'Card notes\nשלום' }),
   }));
 });

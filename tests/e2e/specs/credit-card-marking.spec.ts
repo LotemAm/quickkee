@@ -28,6 +28,10 @@ test('panel: switch entry type, save, and verify persisted fields', async ({ con
   await expect(panel.getByText('URL')).toBeVisible();
   await expect(panel.getByLabel('Password rules')).toBeVisible();
 
+  const timezone = await context.newCDPSession(panel);
+  await timezone.send('Emulation.setTimezoneOverride', { timezoneId: 'Asia/Jerusalem' });
+  expect(await panel.evaluate(() => Intl.DateTimeFormat().resolvedOptions().timeZone)).toBe('Asia/Jerusalem');
+
   const detailsHeader = panel.locator('header').filter({ has: panel.getByRole('button', { name: 'Close details' }) });
   const entryType = detailsHeader.getByRole('group', { name: 'Entry type' });
   await expect(entryType.getByRole('button', { name: 'Login', exact: true })).toHaveAttribute('aria-pressed', 'true');
@@ -68,12 +72,17 @@ test('panel: switch entry type, save, and verify persisted fields', async ({ con
   expect(e.fields.get('QK-IsCard')?.toString()).toBe('1');
   expect(e.fields.get('Cardholder Name')?.toString()).toBe('Jane Doe');
   expect(e.times.expires).toBe(true);
-  expect(e.times.expiryTime?.getTime()).toBe(new Date(2031, 5, 1).getTime());
+  expect(e.times.expiryTime?.getTime()).toBe(Date.parse('2031-06-30T23:59:59Z'));
 
-  // Reopening the entry restores its saved view.
+  // Reopen the saved KDBX entry in another time zone. The editor month must not shift.
+  await timezone.send('Emulation.setTimezoneOverride', { timezoneId: 'America/New_York' });
+  expect(await panel.evaluate(() => Intl.DateTimeFormat().resolvedOptions().timeZone)).toBe('America/New_York');
   await panel.getByRole('button', { name: 'Close details' }).click();
   await panel.getByRole('button', { name: 'Localhost Login' }).click();
   await expect(entryType.getByRole('button', { name: 'Credit card', exact: true })).toHaveAttribute('aria-pressed', 'true');
+  await expect(panel.getByLabel('Card Expiry')).toHaveValue('2031-06');
+  await expect(panel.getByRole('button', { name: 'Apply changes' })).toBeDisabled();
+  await timezone.detach();
 
   // Unmark: labels revert; the underlying Cardholder Name field is left untouched.
   await entryType.getByRole('button', { name: 'Login', exact: true }).click();

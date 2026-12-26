@@ -1265,3 +1265,17 @@ test('a card stays valid through its expiry month while a login expires at the s
   expect(create({}, startOfThisMonth)).toBe(true);
   expect(create({ [CARD_FLAG_KEY]: '1' }, startOfThisMonth - 1)).toBe(true);
 });
+
+test('canonical card expiry survives a KDBX round trip and matches native timestamp expiry', async () => {
+  const v = new Vault(); await v.open(fixture(), 'correct horse', null);
+  const expiry = Date.parse('2027-01-31T23:59:59Z');
+  const id = v.createEntry(v.getTree().groupId, { Title: 'UTC card', [CARD_FLAG_KEY]: '1' }, undefined, expiry);
+  const reopened = new Vault(); await reopened.open(await v.serialize(), 'correct horse', null);
+  vi.useFakeTimers();
+  try {
+    vi.setSystemTime(expiry - 1);
+    expect(reopened.getEntry(id)).toMatchObject({ expires: expiry, expired: false, isCard: true });
+    vi.setSystemTime(expiry + 1);
+    expect(reopened.getEntry(id)).toMatchObject({ expires: expiry, expired: true, isCard: true });
+  } finally { vi.useRealTimers(); }
+});

@@ -1,3 +1,5 @@
+import { toMonthInput } from '../shared/expiry';
+
 export interface LoginFields { username: HTMLInputElement | null; password: HTMLInputElement | null }
 
 function loginTokens(input: HTMLInputElement): string[] {
@@ -279,10 +281,8 @@ export function fillCardFields(fields: CardFields, values: CardValues): void {
   setValue(f.name, values.name);
   setValue(f.cvv, values.cvv);
   if (values.expires == null) return;
-  const d = new Date(values.expires);
-  const month = String(d.getMonth() + 1).padStart(2, '0');
-  const monthUnpadded = String(d.getMonth() + 1);
-  const year4 = String(d.getFullYear());
+  const [year4, month] = toMonthInput(values.expires).split('-');
+  const monthUnpadded = String(Number(month));
   const year2 = year4.slice(-2);
 
   if (f.exp) setValue(f.exp, `${month}/${year2}`);
