@@ -6,7 +6,11 @@ import { base64ToArrayBuffer } from './bytes';
 export async function downloadAttachment(entryId: string, name: string): Promise<string | null> {
   const r = await sendToSW({ type: 'getAttachment', entryId, name });
   if (!r.ok) return r.error;
-  const blob = new Blob([base64ToArrayBuffer(r.data)]);
+  downloadBlob(name, new Blob([base64ToArrayBuffer(r.data)]));
+  return null;
+}
+
+export function downloadBlob(name: string, blob: Blob) {
   const url = URL.createObjectURL(blob);
   try {
     const a = document.createElement('a');
@@ -17,5 +21,4 @@ export async function downloadAttachment(entryId: string, name: string): Promise
   } finally {
     URL.revokeObjectURL(url);
   }
-  return null;
 }

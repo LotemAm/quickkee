@@ -9,10 +9,11 @@ const mocks = vi.hoisted(() => ({
   scanVisibleTabForTotp: vi.fn(),
   copyWithClear: vi.fn(),
   downloadAttachment: vi.fn(),
+  downloadBlob: vi.fn(),
 }));
 
 vi.mock('../../shared/clipboard', () => ({ copyWithClear: mocks.copyWithClear }));
-vi.mock('../../shared/attachments', () => ({ downloadAttachment: mocks.downloadAttachment }));
+vi.mock('../../shared/attachments', () => ({ downloadAttachment: mocks.downloadAttachment, downloadBlob: mocks.downloadBlob }));
 vi.mock('../../shared/messages', () => ({ sendToSW: mocks.sendToSW }));
 vi.mock('../popup/scanVisibleTabForTotp', () => ({ scanVisibleTabForTotp: mocks.scanVisibleTabForTotp }));
 
@@ -148,6 +149,7 @@ test('a held attachment file read sends no attachment or parent callback after s
   const file = new File(['private attachment'], 'private.txt');
   Object.defineProperty(file, 'arrayBuffer', { value: () => fileRead.promise });
   fireEvent.change(view.container.querySelector('input[type="file"]')!, { target: { files: [file] } });
+  fireEvent.click(screen.getByRole('button', { name: 'Apply changes' }));
   view.unmount();
   await act(async () => { fileRead.resolve(new ArrayBuffer(8)); });
   expect(mocks.sendToSW.mock.calls.some(([request]) => request.type === 'addAttachment')).toBe(false);
@@ -198,6 +200,103 @@ function entryMutations() {
   return mocks.sendToSW.mock.calls.map(([request]) => request)
     .filter(request => ['createEntry', 'updateEntry', 'save'].includes(request.type));
 }
+
+function pickAttachment(name: string, content: string) {
+  const file = new File([content], name);
+  Object.defineProperty(file, 'arrayBuffer', { value: async () => new TextEncoder().encode(content).buffer });
+  fireEvent.change(document.querySelector('input[type="file"]')!, { target: { files: [file] } });
+  return file;
+}
+
+test('an attachment alone enables Apply changes and leaves Notes untouched', async () => {
+  replyWithNotes('original');
+  const onChanged = vi.fn();
+  render(editor('entry-1', { onChanged }));
+  const apply = await screen.findByRole('button', { name: 'Apply changes' });
+  fireEvent.click(screen.getByText('More'));
+  expect(apply).toBeDisabled();
+  pickAttachment('file.txt', 'hello');
+  expect(await screen.findByText('file.txt')).toBeVisible();
+  expect(apply).toBeEnabled();
+  expect(mocks.sendToSW).not.toHaveBeenCalledWith(expect.objectContaining({ type: 'addAttachment' }));
+  expect(onChanged).not.toHaveBeenCalled();
+
+  fireEvent.click(apply);
+  await waitFor(() => expect(onChanged).toHaveBeenCalledOnce());
+  expect(mocks.sendToSW).toHaveBeenCalledWith({
+    type: 'addAttachment', entryId: 'entry-1', name: 'file.txt', data: btoa('hello'),
+  });
+  expect(entryMutations()).toEqual([]);
+  expect(screen.getByLabelText('Notes', { exact: true })).toHaveValue('original');
+  expect(apply).toBeDisabled();
+});
+
+test('removing a new attachment before Apply cancels the change', async () => {
+  render(editor('entry-1'));
+  const apply = await screen.findByRole('button', { name: 'Apply changes' });
+  fireEvent.click(screen.getByText('More'));
+  pickAttachment('temp.txt', 'temporary');
+  const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true);
+  fireEvent.click(screen.getByRole('button', { name: 'Remove temp.txt' }));
+  confirm.mockRestore();
+  expect(apply).toBeDisabled();
+  expect(screen.queryByText('temp.txt')).not.toBeInTheDocument();
+  expect(mocks.sendToSW.mock.calls.some(([r]) => r.type === 'addAttachment' || r.type === 'removeAttachment')).toBe(false);
+});
+
+test('same-size replacements and later removals each enable Apply', async () => {
+  const onChanged = vi.fn();
+  render(editor('entry-1', { onChanged }));
+  const apply = await screen.findByRole('button', { name: 'Apply changes' });
+  fireEvent.click(screen.getByText('More'));
+  pickAttachment('doc.txt', 'old');
+  fireEvent.click(apply);
+  await waitFor(() => expect(onChanged).toHaveBeenCalledOnce());
+  const replacement = pickAttachment('doc.txt', 'new');
+  expect(apply).toBeEnabled();
+  fireEvent.click(screen.getByRole('button', { name: 'Download doc.txt' }));
+  expect(mocks.downloadBlob).toHaveBeenCalledWith('doc.txt', replacement);
+  fireEvent.click(apply);
+  await waitFor(() => expect(onChanged).toHaveBeenCalledTimes(2));
+  expect(mocks.sendToSW).toHaveBeenLastCalledWith({
+    type: 'addAttachment', entryId: 'entry-1', name: 'doc.txt', data: btoa('new'),
+  });
+  expect(apply).toBeDisabled();
+  fireEvent.click(screen.getByRole('button', { name: 'Download doc.txt' }));
+  expect(mocks.downloadAttachment).toHaveBeenCalledWith('entry-1', 'doc.txt');
+
+  const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true);
+  fireEvent.click(screen.getByRole('button', { name: 'Remove doc.txt' }));
+  confirm.mockRestore();
+  expect(apply).toBeEnabled();
+  expect(mocks.sendToSW).not.toHaveBeenCalledWith(expect.objectContaining({ type: 'removeAttachment' }));
+  fireEvent.click(apply);
+  await waitFor(() => expect(onChanged).toHaveBeenCalledTimes(3));
+  expect(mocks.sendToSW).toHaveBeenLastCalledWith({ type: 'removeAttachment', entryId: 'entry-1', name: 'doc.txt' });
+  expect(apply).toBeDisabled();
+});
+
+test('retry applies only outstanding attachments and field edits after a failed upload', async () => {
+  const onChanged = vi.fn();
+  render(editor('entry-1', { onChanged }));
+  const apply = await screen.findByRole('button', { name: 'Apply changes' });
+  fireEvent.click(screen.getByText('More'));
+  pickAttachment('first.txt', 'first');
+  pickAttachment('second.txt', 'second');
+  fireEvent.change(screen.getByLabelText('Username'), { target: { value: 'edited' } });
+  mocks.sendToSW.mockResolvedValueOnce({ ok: true }).mockResolvedValueOnce({ ok: false, error: 'Upload failed' });
+  fireEvent.click(apply);
+  expect(await screen.findByRole('alert')).toHaveTextContent('Upload failed');
+  expect(apply).toBeEnabled();
+  expect(onChanged).toHaveBeenCalledOnce();
+  expect(entryMutations()).toEqual([]);
+  fireEvent.click(apply);
+  await waitFor(() => expect(onChanged).toHaveBeenCalledTimes(2));
+  const uploads = mocks.sendToSW.mock.calls.filter(([r]) => r.type === 'addAttachment');
+  expect(uploads.map(([r]) => r.name)).toEqual(['first.txt', 'second.txt', 'second.txt']);
+  expect(entryMutations()).toMatchObject([{ type: 'updateEntry', fields: { UserName: 'edited' } }]);
+  expect(apply).toBeDisabled();
+});
 
 test('Apply changes tracks edits and reversions, ignoring display options and empty fields', async () => {
   replyWithNotes('one\r\ntwo');
@@ -752,6 +851,7 @@ test('a held file read sends no attachment to any entry after selection changes'
   const file = new File(['private'], 'private.txt');
   Object.defineProperty(file, 'arrayBuffer', { value: () => fileRead.promise });
   fireEvent.change(view.container.querySelector('input[type="file"]')!, { target: { files: [file] } });
+  fireEvent.click(screen.getByRole('button', { name: 'Apply changes' }));
   view.rerender(editor('B', callbacks));
   await screen.findByDisplayValue('B');
   await act(async () => { fileRead.resolve(new ArrayBuffer(8)); });
@@ -773,14 +873,15 @@ test.each(['createEntry', 'updateEntry', 'deleteEntry', 'addAttachment', 'remove
   const view = render(editor(type === 'createEntry' ? null : 'A', callbacks));
   await screen.findByRole('button', { name: type === 'createEntry' ? 'Create' : 'Apply changes' });
   if (type === 'addAttachment') {
-    const file = new File(['private'], 'private.txt');
-    Object.defineProperty(file, 'arrayBuffer', { value: async () => new ArrayBuffer(8) });
-    fireEvent.change(view.container.querySelector('input[type="file"]')!, { target: { files: [file] } });
+    pickAttachment('private.txt', 'private');
   } else {
     if (type === 'removeAttachment') fireEvent.click(screen.getByText('More'));
     if (type === 'updateEntry') fireEvent.change(screen.getByLabelText('Username'), { target: { value: 'edited' } });
     const name = { createEntry: 'Create', updateEntry: 'Apply changes', deleteEntry: 'Delete entry', removeAttachment: 'Remove old.txt' }[type];
     fireEvent.click(screen.getByRole('button', { name }));
+  }
+  if (type === 'addAttachment' || type === 'removeAttachment') {
+    fireEvent.click(screen.getByRole('button', { name: 'Apply changes' }));
   }
   await waitFor(() => expect(mocks.sendToSW).toHaveBeenCalledWith(expect.objectContaining({ type })));
   if (type !== 'createEntry') expect(mocks.sendToSW).toHaveBeenCalledWith(expect.objectContaining({ type, entryId: 'A' }));

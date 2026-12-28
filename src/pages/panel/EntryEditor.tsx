@@ -8,7 +8,7 @@ import { useClipboardTimer } from '../../shared/useClipboardTimer';
 import { ClipboardBar } from '../../shared/ClipboardBar';
 import { PasswordRulesPanel } from '../../shared/PasswordRulesPanel';
 import { arrayBufferToBase64, formatBytes } from '../../shared/bytes';
-import { downloadAttachment } from '../../shared/attachments';
+import { downloadAttachment, downloadBlob } from '../../shared/attachments';
 import { TotpSetup } from '../../shared/TotpSetup';
 import { toOtpUri, type TotpConfig } from '../../background/totp';
 import { IconTooltipButton } from '../../shared/IconTooltipButton';
@@ -50,6 +50,18 @@ function sameTotp(a: TotpConfig | null, b: TotpConfig | null) {
   return a === b || (a !== null && b !== null && toOtpUri(a) === toOtpUri(b));
 }
 
+// A file replaces the stored attachment by name, even if its size is unchanged.
+// A null value removes it. Keep the file itself only until Apply succeeds.
+type AttachmentEdits = Map<string, File | null>;
+
+function editedAttachments(original: AttachmentMeta[], edits: AttachmentEdits) {
+  const result = original.filter(a => !edits.has(a.name));
+  for (const file of edits.values()) {
+    if (file) result.push({ name: file.name, size: file.size });
+  }
+  return result;
+}
+
 interface EntryEditorProps {
   entryId: string | null;
   groupId?: string;
@@ -87,7 +99,7 @@ function SelectedEntryEditor({ entryId, groupId, groups, clearSecs, pwgen, onCha
   const [showRules, setShowRules] = useState(false);
   const [isCard, setIsCard] = useState(false);
   const [cardholderName, setCardholderName] = useState('');
-  const [attachments, setAttachments] = useState<AttachmentMeta[]>([]);
+  const [attachmentEdits, setAttachmentEdits] = useState<AttachmentEdits>(() => new Map());
   const [attachError, setAttachError] = useState('');
   const [initialTotp, setInitialTotp] = useState<TotpConfig | null>(null);
   const [totp, setTotp] = useState<TotpConfig | null>(null);
@@ -146,7 +158,6 @@ function SelectedEntryEditor({ entryId, groupId, groups, clearSecs, pwgen, onCha
         setIsCard(loaded.isCard);
         setCardholderName(name);
         setCustom(fields);
-        setAttachments(loaded.attachments);
         setInitialTotp(totpResult.config);
         setTotp(totpResult.config);
         setE(loaded);
@@ -291,11 +302,12 @@ function SelectedEntryEditor({ entryId, groupId, groups, clearSecs, pwgen, onCha
   const draftExpires = isCard && expires !== null && expires !== applied?.expires ? endOfCardMonth(expires) : expires;
   const toExpiryInput = isCard ? toMonthInput : toDateTimeInput;
   const notesChanged = notes !== (applied?.notes ?? '');
-  const changed = applied && (notesChanged || selectedGroupId !== group.applied || draftExpires !== applied.expires
+  const attachments = editedAttachments(e.attachments, attachmentEdits);
+  const fieldsChanged = applied && (notesChanged || selectedGroupId !== group.applied || draftExpires !== applied.expires
     || !sameTotp(totp, applied.totp)
     || Object.keys(draftFields).length !== Object.keys(applied.fields).length
     || Object.entries(draftFields).some(([key, value]) => applied.fields[key] !== value));
-  const saveDisabled = !!totpError || applying || (entryId !== null && !changed);
+  const saveDisabled = !!totpError || applying || (entryId !== null && !fieldsChanged && !attachmentEdits.size);
 
   async function save() {
     const isAlive = captureLifetime();
@@ -313,18 +325,41 @@ function SelectedEntryEditor({ entryId, groupId, groups, clearSecs, pwgen, onCha
       return;
     }
     if (!applied) return;
-    const removeKeys = applied.originalKeys.filter(key => !Object.hasOwn(draftFields, key));
+    const accepted: AttachmentEdits = new Map();
+    let appliedGroupId: string | undefined;
     setApplying(true);
     try {
+      for (const [name, file] of attachmentEdits) {
+        const bytes = file && await file.arrayBuffer();
+        if (!isAlive()) return;
+        const result = await sendToSW(bytes
+          ? { type: 'addAttachment', entryId, name, data: arrayBufferToBase64(bytes) }
+          : { type: 'removeAttachment', entryId, name });
+        if (!isAlive()) return;
+        if (!result.ok) { setSaveError(result.error); return; }
+        accepted.set(name, file);
+      }
+      if (!fieldsChanged) return;
+      const removeKeys = applied.originalKeys.filter(key => !Object.hasOwn(draftFields, key));
       const result = await sendToSW({ type: 'updateEntry', entryId: e.id, fields, expires: draftExpires, removeKeys, totp, groupId: selectedGroupId });
       if (!isAlive()) return;
       if (!result.ok) { setSaveError(result.error); return; }
+      // Only the submitted values were accepted. Edits made during the request stay pending.
+      setApplied({ fields: draftFields, originalKeys: Object.keys(draftFields), notes, expires: draftExpires, totp });
+      setGroup(current => ({ ...current, applied: selectedGroupId }));
+      appliedGroupId = selectedGroupId;
     } catch { if (isAlive()) setSaveError('Could not update entry.'); return; }
-    finally { if (isAlive()) setApplying(false); }
-    // Only the submitted values were accepted. Edits made during the request stay pending.
-    setApplied({ fields: draftFields, originalKeys: Object.keys(draftFields), notes, expires: draftExpires, totp });
-    setGroup(current => ({ ...current, applied: selectedGroupId }));
-    onChanged(selectedGroupId);
+    finally {
+      if (isAlive()) {
+        setApplying(false);
+        // Each attachment is a separate write. Don't replay successful writes on retry.
+        if (accepted.size) {
+          setE(current => current && { ...current, attachments: editedAttachments(current.attachments, accepted) });
+          setAttachmentEdits(new Map([...attachmentEdits].filter(([name]) => !accepted.has(name))));
+        }
+        if (accepted.size || appliedGroupId) onChanged(appliedGroupId);
+      }
+    }
   }
   async function del() {
     const isAlive = captureLifetime();
@@ -337,39 +372,28 @@ function SelectedEntryEditor({ entryId, groupId, groups, clearSecs, pwgen, onCha
       else setDeleteError(r.error);
     } catch { if (isAlive()) setDeleteError('Could not delete entry.'); }
   }
-  async function onFilePicked(ev: React.ChangeEvent<HTMLInputElement>) {
-    const isAlive = captureLifetime();
+  function onFilePicked(ev: React.ChangeEvent<HTMLInputElement>) {
     const file = ev.target.files?.[0];
     ev.target.value = '';
-    if (!isAlive() || !file || !e || entryId === null || e.id !== entryId) return;
+    if (!file || applying || entryId === null) return;
     setAttachError('');
-    try {
-      const bytes = await file.arrayBuffer();
-      if (!isAlive()) return;
-      const data = arrayBufferToBase64(bytes);
-      const r = await sendToSW({ type: 'addAttachment', entryId: e.id, name: file.name, data });
-      if (!isAlive()) return;
-      if (r.ok) {
-        setAttachments(a => [...a.filter(x => x.name !== file.name), { name: file.name, size: file.size }]);
-        onChanged();
-      } else setAttachError(r.error);
-    } catch { if (isAlive()) setAttachError('Could not add attachment.'); }
+    setAttachmentEdits(current => new Map(current).set(file.name, file));
   }
-  async function removeAttachment(name: string) {
-    const isAlive = captureLifetime();
-    if (!isAlive() || !e || entryId === null || e.id !== entryId) return;
+  function removeAttachment(name: string) {
+    if (!e || applying || entryId === null) return;
     if (!confirm(`Remove attachment "${name}"?`)) return;
-    try {
-      const r = await sendToSW({ type: 'removeAttachment', entryId: e.id, name });
-      if (!isAlive()) return;
-      if (r.ok) { setAttachments(a => a.filter(x => x.name !== name)); onChanged(); }
-      else setAttachError(r.error);
-    } catch { if (isAlive()) setAttachError('Could not remove attachment.'); }
+    setAttachError('');
+    const edits = new Map(attachmentEdits);
+    if (e.attachments.some(a => a.name === name)) edits.set(name, null);
+    else edits.delete(name);
+    setAttachmentEdits(edits);
   }
   async function download(name: string) {
     const isAlive = captureLifetime();
     if (!isAlive() || !e || entryId === null || e.id !== entryId) return;
     try {
+      const file = attachmentEdits.get(name);
+      if (file) return downloadBlob(name, file);
       const error = await downloadAttachment(e.id, name);
       if (isAlive() && error) setAttachError(error);
     } catch { if (isAlive()) setAttachError('Could not download attachment.'); }
@@ -470,14 +494,14 @@ function SelectedEntryEditor({ entryId, groupId, groups, clearSecs, pwgen, onCha
                     onClick={() => download(a.name)}>
                     <Download size={15} />
                   </button>
-                  <button className="icon-btn" aria-label={`Remove ${a.name}`} title="Remove" onClick={() => removeAttachment(a.name)}>
+                  <button className="icon-btn" aria-label={`Remove ${a.name}`} title="Remove" disabled={applying} onClick={() => removeAttachment(a.name)}>
                     <Trash2 size={15} />
                   </button>
                 </div>))}
               <input ref={fileInputRef} type="file" className="hidden" onChange={onFilePicked} />
               <button className="btn-xs" aria-label="Add attachment"
                 title={entryId === null ? 'Save the entry first' : 'Add attachment'}
-                disabled={entryId === null} onClick={() => fileInputRef.current?.click()}>
+                disabled={entryId === null || applying} onClick={() => fileInputRef.current?.click()}>
                 <Plus size={14} /> Add attachment
               </button>
               {attachError && <p className="alert-error mt-2" role="alert">{attachError}</p>}

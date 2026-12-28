@@ -1,4 +1,5 @@
-import { test, expect, openExtensionPage, installDb, reReadKdbx } from '../helpers';
+import type { BrowserContext } from '@playwright/test';
+import { test, expect, openEntryEditorMore, openExtensionPage, installDb, reReadKdbx } from '../helpers';
 import kdbxweb from 'kdbxweb';
 
 function findEntry(db: kdbxweb.Kdbx, title: string): kdbxweb.KdbxEntry | undefined {
@@ -10,7 +11,7 @@ function findEntry(db: kdbxweb.Kdbx, title: string): kdbxweb.KdbxEntry | undefin
   }
 }
 
-test('panel: edit an entry, Save, and verify via kdbxweb re-read', async ({ context, extensionId }) => {
+async function openLocalhostEntry(context: BrowserContext, extensionId: string) {
   // Unlock through the popup first (shared vault state via SW).
   const popup = await openExtensionPage(context, extensionId, 'src/pages/popup/index.html');
   await installDb(popup);
@@ -32,7 +33,12 @@ test('panel: edit an entry, Save, and verify via kdbxweb re-read', async ({ cont
   const entryBtn = panel.getByRole('button', { name: 'Localhost Login' });
   await expect(entryBtn).toBeVisible();
   await entryBtn.click();
+  await panel.getByRole('button', { name: 'Apply changes' }).waitFor();
+  return panel;
+}
 
+test('panel: edit an entry, Save, and verify via kdbxweb re-read', async ({ context, extensionId }) => {
+  const panel = await openLocalhostEntry(context, extensionId);
   const apply = panel.getByRole('button', { name: 'Apply changes' });
   const saveBtn = panel.getByRole('button', { name: /^Sav/ });
   await expect(apply).toBeDisabled();
@@ -75,20 +81,36 @@ test('panel: edit an entry, Save, and verify via kdbxweb re-read', async ({ cont
   }).toBe('edited-pass-123');
 });
 
+test('panel: apply and save just an attachment on an existing entry', async ({ context, extensionId }) => {
+  const panel = await openLocalhostEntry(context, extensionId);
+  const apply = panel.getByRole('button', { name: 'Apply changes' });
+  const save = panel.getByRole('button', { name: /^Sav/ });
+  await openEntryEditorMore(panel);
+  await expect(apply).toBeDisabled();
+  const buffer = Buffer.from([0, 1, 2, 127, 128, 255]);
+  const attachments = panel.getByRole('region', { name: 'Attachments' });
+  await attachments.locator('input[type=file]').setInputFiles({
+    name: 'example.bin', mimeType: 'application/octet-stream', buffer,
+  });
+  await expect(apply).toBeEnabled();
+  await expect(save).toBeDisabled();
+  await apply.click();
+  await expect(apply).toBeDisabled();
+  await expect(save).toContainText('Save *');
+  await save.click();
+  await expect(save).toContainText('Saved');
+
+  const entry = findEntry(await reReadKdbx(panel), 'Localhost Login');
+  const binary = entry?.binaries.get('example.bin');
+  if (!binary) throw new Error('Saved entry is missing example.bin');
+  const value = 'hash' in binary ? binary.value : binary;
+  const bytes = value instanceof kdbxweb.ProtectedValue ? value.getBinary() : new Uint8Array(value);
+  expect(Buffer.from(bytes)).toEqual(buffer);
+});
+
 test('panel: move an entry to another group and persist it', async ({ context, extensionId }) => {
-  const popup = await openExtensionPage(context, extensionId, 'src/pages/popup/index.html');
-  await installDb(popup);
-  await popup.reload();
-  await popup.getByPlaceholder('Master password').fill('correct horse');
-  await popup.getByRole('button', { name: 'Unlock', exact: true }).click();
-  await expect(popup.getByPlaceholder('Search…')).toBeVisible();
-
-  const panel = await openExtensionPage(context, extensionId, 'src/pages/panel/index.html');
-  await panel.getByRole('button', { name: 'Sites' }).click();
-  await panel.getByRole('button', { name: 'Localhost Login' }).click();
-  await panel.getByRole('button', { name: 'Apply changes' }).waitFor();
-
-  await panel.getByText('More', { exact: true }).click();
+  const panel = await openLocalhostEntry(context, extensionId);
+  await openEntryEditorMore(panel);
   await panel.getByLabel('Group', { exact: true }).selectOption({ index: 0 });
   await panel.getByRole('button', { name: 'Apply changes' }).click();
   const saveBtn = panel.getByRole('button', { name: /Save/ });
