@@ -10,6 +10,7 @@ import { urlMatches } from '../../background/matcher';
 import { resolvePopupFillTargets, resolveInlineFillTarget, revalidatePopupFillTarget, revalidateInlineFillTarget } from '../../background/fillTargets';
 import type { Request, Response } from '../../shared/messages';
 import { CARDHOLDER_NAME_KEY } from '../../shared/entry';
+import { defaultPageTitle } from '../../shared/entryDefaults';
 import { arrayBufferToBase64, base64ToArrayBuffer } from '../../shared/bytes';
 import { providerFor, __hasOverride, type ProviderMode } from './cloudRouting';
 import { openCloud, saveCloud, getSyncProblem, type SyncDeps } from '../../background/sync';
@@ -350,10 +351,6 @@ async function persistVault(ctx: SwContext): Promise<ResponseFor<'save'>> {
 
 function canonicalSiteUrl(url: string): string {
   return `${new URL(url).origin}/`;
-}
-
-function defaultEntryTitle(url: string): string {
-  return new URL(url).hostname.toLowerCase().replace(/^www\./, '');
 }
 
 /** Builds the SW message handler bound to `ctx`. Moved verbatim from index.ts (plan 009). */
@@ -880,6 +877,8 @@ export function makeRouter(ctx: SwContext) {
         if (!ctx.vault.isOpen()) return { ok: false, error: 'locked' };
         if (req.entryId && (req.saveAsNew || req.groupId)) return { ok: false, error: 'invalidSelection' };
         if (req.groupId && !req.saveAsNew) return { ok: false, error: 'invalidSelection' };
+        if (req.title !== undefined && (!req.saveAsNew || typeof req.title !== 'string'))
+          return { ok: false, error: 'invalidSelection' };
 
         if (!record.mutation) {
           const classification = classifyCapture(record, ctx.vault);
@@ -900,7 +899,7 @@ export function makeRouter(ctx: SwContext) {
               if (!flattenGroups(tree).some(group => group.groupId === groupId))
                 return { ok: false, error: 'invalidSelection' };
               const entryId = ctx.vault.createEntry(groupId, {
-                Title: defaultEntryTitle(record.sourceUrl),
+                Title: req.title?.trim() || defaultPageTitle(record.sourceUrl),
                 UserName: record.username,
                 Password: record.password,
                 URL: canonicalSiteUrl(record.sourceUrl),

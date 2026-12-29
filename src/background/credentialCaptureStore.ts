@@ -1,6 +1,7 @@
 import type { CredentialCandidate } from '../content/credentialCapture';
 import { urlMatches } from './matcher';
 import { CREDENTIAL_CAPTURE_TTL_MS } from '../shared/credentialCapture';
+import { defaultPageTitle } from '../shared/entryDefaults';
 
 export const CREDENTIAL_CAPTURE_KEY = 'quickkee.credentialCaptures.v1';
 export const CREDENTIAL_USERNAME_KEY = 'quickkee.credentialUsernames.v1';
@@ -185,7 +186,7 @@ export class CredentialCaptureStore {
       await this.persist();
       return {
         captureId: record.id,
-        site: new URL(record.sourceUrl).hostname.toLowerCase().replace(/^www\./, ''),
+        site: defaultPageTitle(record.sourceUrl),
         username: record.username,
         kind: record.kind,
       };

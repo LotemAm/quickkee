@@ -4,7 +4,7 @@ import {
   test, expect, openExtensionPage, installDb, reReadKdbx, swCmd,
   closedCredentialPromptText, clickClosedCredentialAction,
   closedCredentialPromptPrimaryDisabled, selectClosedCredentialDestination,
-  selectClosedCredentialGroup,
+  fillClosedCredentialName, selectClosedCredentialGroup,
 } from '../helpers';
 import { OTP_FIELD_KEY } from '../../../src/shared/entry';
 
@@ -65,7 +65,7 @@ test('signup submission offers Save and persists exactly one root entry', async 
   expect(db.getDefaultGroup().entries.map(entry => entry.uuid.id)).toContain(saved.uuid.id);
 });
 
-test('new credential save can target a non-root group', async ({ context, extensionId, http }) => {
+test('new credential save persists an edited name in a non-root group', async ({ context, extensionId, http }) => {
   const seed = await unlock(context, extensionId);
   const site = await context.newPage();
   await site.goto(http.credentialSignupUrl);
@@ -75,6 +75,7 @@ test('new credential save can target a non-root group', async ({ context, extens
   await site.getByRole('button', { name: 'Create account' }).click();
   await expect(site.locator('[data-quickkee-credential-prompt]')).toBeVisible();
 
+  await fillClosedCredentialName(site, 'Work account');
   await selectClosedCredentialGroup(site, 1);
   await clickClosedCredentialAction(site, 'primary');
   await expect(site.locator('[data-quickkee-credential-prompt]')).toHaveCount(0);
@@ -82,7 +83,7 @@ test('new credential save can target a non-root group', async ({ context, extens
   await expect.poll(async () => {
     const db = await reReadKdbx(seed);
     return db.getDefaultGroup().groups.some(group => group.entries
-      .some(entry => field(entry, 'UserName') === 'grouped-user@example.test'));
+      .some(entry => field(entry, 'UserName') === 'grouped-user@example.test' && field(entry, 'Title') === 'Work account'));
   }).toBe(true);
 });
 

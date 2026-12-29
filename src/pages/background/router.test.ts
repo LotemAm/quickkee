@@ -1657,7 +1657,7 @@ describe('credential capture', () => {
     expect(multiple.prompt).toMatchObject({ ok: true, prompt: { suggestedAction: 'choose' } });
   });
 
-  test('creates a new captured credential in the selected group and rejects unknown groups', async () => {
+  test('creates a named credential in the selected group and rejects unknown groups', async () => {
     const { ctx, handle_ } = makeCtx();
     await unlockHappyPath(handle_);
     vi.mocked(writeBytes).mockResolvedValue(undefined);
@@ -1671,10 +1671,11 @@ describe('credential capture', () => {
     expect(firstPrompt.rootGroupId).toBe(root.groupId);
     expect(firstPrompt.groups.map(group => group.groupId)).toContain(sites.groupId);
     expect(await handle_({
-      type: 'commitCredentialCapture', captureId: firstPrompt.captureId, saveAsNew: true, groupId: sites.groupId,
+      type: 'commitCredentialCapture', captureId: firstPrompt.captureId, saveAsNew: true,
+      title: '  GitHub Work  ', groupId: sites.groupId,
     }, contentSender('https://github.com/account'))).toEqual({ ok: true });
     expect(ctx.vault.getTree().children.find(group => group.groupId === sites.groupId)?.entries
-      .some(entry => entry.username === 'grouped-user')).toBe(true);
+      .find(entry => entry.username === 'grouped-user')?.title).toBe('GitHub Work');
 
     const second = await stageAndGetPrompt(handle_, { username: 'invalid-group-user', password: 'new-secret' });
     const secondId = (second.prompt as { ok: true; prompt: { captureId: string } }).prompt.captureId;
@@ -1682,6 +1683,18 @@ describe('credential capture', () => {
       type: 'commitCredentialCapture', captureId: secondId, saveAsNew: true, groupId: 'missing-group',
     }, contentSender('https://github.com/account'))).toEqual({ ok: false, error: 'invalidSelection' });
     expect(ctx.vault.entriesForUrl('https://github.com').some(entry => entry.username === 'invalid-group-user')).toBe(false);
+  });
+
+  test('a blank entry name falls back to the suggested site name', async () => {
+    const { ctx, handle_ } = makeCtx();
+    await unlockHappyPath(handle_);
+    vi.mocked(writeBytes).mockResolvedValue(undefined);
+    const { prompt } = await stageAndGetPrompt(handle_, { username: 'default-user', password: 'new-secret' });
+    const { captureId, site } = (prompt as { ok: true; prompt: { captureId: string; site: string } }).prompt;
+    expect(await handle_({
+      type: 'commitCredentialCapture', captureId, saveAsNew: true, title: '   ',
+    }, contentSender('https://github.com/account'))).toEqual({ ok: true });
+    expect(ctx.vault.entriesForUrl('https://github.com').find(entry => entry.username === 'default-user')?.title).toBe(site);
   });
 
   test('updates only submitted credential fields, persists, and preserves unrelated entry data', async () => {

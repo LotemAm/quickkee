@@ -57,23 +57,27 @@ test('states explicitly when no username was captured', () => {
   captured.spy.mockRestore();
 });
 
-test('new saves default to root and submit the selected group', async () => {
+test('new saves prefill the site name and submit the edited name and selected group', async () => {
   const captured = captureClosedShadow();
   const h = handlers();
   const prompt = new CredentialPrompt({ trustedAction: () => true });
   prompt.show(base, h);
 
+  const name = captured.get()!.querySelector('input')!;
+  expect(name.labels?.[0].textContent).toBe('Entry name');
+  expect(name.value).toBe('example.test');
+  name.value = 'Work account';
   const group = captured.get()!.querySelector('[aria-label="Group"]') as HTMLSelectElement;
   expect(group.value).toBe('root');
   group.value = 'work'; group.dispatchEvent(new Event('change', { bubbles: true }));
   (captured.get()!.querySelector('[data-action="primary"]') as HTMLButtonElement).click();
   await vi.waitFor(() => expect(h.commit).toHaveBeenCalledWith({
-    captureId: 'capture-id', saveAsNew: true, groupId: 'work',
+    captureId: 'capture-id', saveAsNew: true, title: 'Work account', groupId: 'work',
   }));
   captured.spy.mockRestore();
 });
 
-test('updates do not render a group picker', () => {
+test('updates and retries omit the new entry fields', () => {
   const captured = captureClosedShadow();
   const prompt = new CredentialPrompt({ trustedAction: () => true });
   prompt.show({
@@ -81,7 +85,9 @@ test('updates do not render a group picker', () => {
     entries: [{ id: 'entry-1', title: 'Existing', username: 'octocat' }],
   }, handlers());
 
-  expect(captured.get()!.querySelector('[aria-label="Group"]')).toBeNull();
+  expect(captured.get()!.querySelector('input, [aria-label="Group"]')).toBeNull();
+  prompt.show({ ...base, retry: true }, handlers());
+  expect(captured.get()!.querySelector('input, [aria-label="Group"]')).toBeNull();
   prompt.hide();
   captured.spy.mockRestore();
 });
@@ -112,7 +118,13 @@ test('ambiguous state requires and submits an explicit destination or save-as-ne
   const select = captured.get()!.querySelector('select') as HTMLSelectElement;
   const primary = captured.get()!.querySelector('[data-action="primary"]') as HTMLButtonElement;
   expect(primary.disabled).toBe(true);
+  const name = captured.get()!.querySelector('input')!;
+  expect(name.closest('[hidden]')).not.toBeNull();
+  select.value = '__new__'; select.dispatchEvent(new Event('change', { bubbles: true }));
+  expect(name.closest('[hidden]')).toBeNull();
+  name.value = 'Another account';
   select.value = 'entry-2'; select.dispatchEvent(new Event('change', { bubbles: true }));
+  expect(name.closest('[hidden]')).not.toBeNull();
   expect(primary.disabled).toBe(false);
   primary.click();
   await vi.waitFor(() => expect(h.commit).toHaveBeenCalledWith({ captureId: 'capture-id', entryId: 'entry-2' }));
@@ -121,7 +133,9 @@ test('ambiguous state requires and submits an explicit destination or save-as-ne
   const secondSelect = captured.get()!.querySelector('select') as HTMLSelectElement;
   secondSelect.value = '__new__'; secondSelect.dispatchEvent(new Event('change', { bubbles: true }));
   (captured.get()!.querySelector('[data-action="primary"]') as HTMLButtonElement).click();
-  await vi.waitFor(() => expect(h.commit).toHaveBeenCalledWith({ captureId: 'capture-id', saveAsNew: true, groupId: 'root' }));
+  await vi.waitFor(() => expect(h.commit).toHaveBeenCalledWith({
+    captureId: 'capture-id', saveAsNew: true, title: 'example.test', groupId: 'root',
+  }));
   captured.spy.mockRestore();
 });
 
@@ -168,6 +182,23 @@ test('expiry dismisses and removes the visible prompt', () => {
     expect(h.dismiss).toHaveBeenCalledWith('capture-id');
     expect(document.querySelector('[data-quickkee-credential-prompt]')).toBeNull();
   } finally { vi.useRealTimers(); }
+});
+
+test('loading the theme preserves the edited name even without a group picker', async () => {
+  const captured = captureClosedShadow();
+  const prompt = new CredentialPrompt({ trustedAction: () => true });
+  vi.stubGlobal('chrome', { storage: { local: { get: async () => ({ settings: { theme: 'dark' } }) } } });
+  try {
+    prompt.show({ ...base, groups: [] }, handlers());
+    const style = captured.get()!.querySelector('style')!.textContent;
+    captured.get()!.querySelector('input')!.value = 'My account';
+    await vi.waitFor(() => expect(captured.get()!.querySelector('style')!.textContent).not.toBe(style));
+    expect(captured.get()!.querySelector('input')!.value).toBe('My account');
+  } finally {
+    prompt.hide();
+    captured.spy.mockRestore();
+    vi.unstubAllGlobals();
+  }
 });
 
 test('reads settings only when first shown, once per prompt', () => {
