@@ -7,22 +7,22 @@ on:
 
 permissions:
   contents: read
-  id-token: write
-
-concurrency:
-  group: chrome-web-store-publish
-  cancel-in-progress: false
 
 jobs:
-  publish:
-    name: Build and submit for review
+  build:
+    name: Test and package Chrome extension
     runs-on: ubuntu-latest
     timeout-minutes: 30
-    environment: chrome-web-store
+    environment:
+      name: chrome-web-store
+      deployment: false
 
     steps:
-      - name: Checkout tagged revision
+      - &checkout
+        name: Checkout tagged revision
         uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       - name: Validate release tag
         shell: bash
@@ -39,23 +39,6 @@ jobs:
             echo "Tag ${GITHUB_REF_NAME} does not match package.json version ${package_version}." >&2
             exit 1
           fi
-
-      - name: Validate deployment configuration
-        shell: bash
-        env:
-          WORKLOAD_IDENTITY_PROVIDER: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
-          SERVICE_ACCOUNT: ${{ vars.GCP_SERVICE_ACCOUNT }}
-          PUBLISHER_ID: ${{ vars.CHROME_WEB_STORE_PUBLISHER_ID }}
-          EXTENSION_ID: ${{ vars.CHROME_WEB_STORE_EXTENSION_ID }}
-        run: |
-          set -euo pipefail
-
-          for variable in WORKLOAD_IDENTITY_PROVIDER SERVICE_ACCOUNT PUBLISHER_ID EXTENSION_ID; do
-            if [[ -z "${!variable}" ]]; then
-              echo "Missing chrome-web-store environment variable: ${variable}" >&2
-              exit 1
-            fi
-          done
 
       - run: corepack enable
 
@@ -103,9 +86,48 @@ jobs:
       - name: Upload release artifact
         uses: actions/upload-artifact@v7
         with:
-          name: quickkee-chrome-${{ github.ref_name }}
+          name: &artifact-name quickkee-chrome-${{ github.ref_name }}
           path: release/quickkee.zip
           if-no-files-found: error
+
+  publish:
+    name: Submit for Chrome Web Store review
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: chrome-web-store
+    permissions:
+      contents: read
+      id-token: write
+    concurrency:
+      group: chrome-web-store-publish
+      cancel-in-progress: false
+
+    steps:
+      - *checkout
+      - &download-package
+        name: Download verified Chrome package
+        uses: actions/download-artifact@v8
+        with:
+          name: *artifact-name
+          path: release
+
+      - name: Validate deployment configuration
+        shell: bash
+        env:
+          WORKLOAD_IDENTITY_PROVIDER: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          SERVICE_ACCOUNT: ${{ vars.GCP_SERVICE_ACCOUNT }}
+          PUBLISHER_ID: ${{ vars.CHROME_WEB_STORE_PUBLISHER_ID }}
+          EXTENSION_ID: ${{ vars.CHROME_WEB_STORE_EXTENSION_ID }}
+        run: |
+          set -euo pipefail
+
+          for variable in WORKLOAD_IDENTITY_PROVIDER SERVICE_ACCOUNT PUBLISHER_ID EXTENSION_ID; do
+            if [[ -z "${!variable}" ]]; then
+              echo "Missing chrome-web-store environment variable: ${variable}" >&2
+              exit 1
+            fi
+          done
 
       - name: Authenticate to Google Cloud
         id: google-auth
@@ -174,3 +196,42 @@ jobs:
 
           jq . <<<"${publish_response}"
           echo "QuickKee ${GITHUB_REF_NAME} was submitted for Chrome Web Store review."
+
+  github-release:
+    name: Publish GitHub Release
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+
+    steps:
+      - *checkout
+      - *download-package
+
+      - name: Publish release and attach the package
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag="$GITHUB_REF_NAME"
+          package=release/quickkee.zip
+          test -s "$package"
+
+          # A failed asset upload can leave a draft. Resume it on retry.
+          if release="$(gh release view "$tag" --json isDraft,assets 2>/dev/null)"; then
+            if jq -e '.isDraft' <<<"$release" >/dev/null; then
+              gh release upload "$tag" "$package" --clobber
+              gh release edit "$tag" --draft=false
+            elif ! jq -e 'any(.assets[]; .name == "quickkee.zip")' <<<"$release" >/dev/null; then
+              gh release upload "$tag" "$package"
+            fi
+            exit 0
+          fi
+
+          notes=--generate-notes
+          if [[ "$(git cat-file -t "$GITHUB_REF")" == tag ]]; then
+            notes=--notes-from-tag
+          fi
+          gh release create "$tag" "$package" --verify-tag --title "QuickKee $tag" "$notes"

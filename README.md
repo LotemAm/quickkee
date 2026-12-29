@@ -41,6 +41,13 @@ On first installation, a welcome tab helps you create a database or open an exis
 
 E2E and test builds never write `dist_chrome/`; only `yarn dev:chrome` and `yarn build:chrome` / `build:production` do.
 
+## Releases
+
+1. Update `version` in `package.json`, commit the change to `main`, and wait for CI to pass.
+2. Tag that commit with the matching version, for example `git tag -a v0.10.0`. Write the release notes in the tag message, then push the tag with `git push origin v0.10.0`. Lightweight tags use GitHub-generated notes.
+
+The **Publish Chrome Extension** workflow tests the tagged code and verifies the production ZIP. Two jobs then run independently. One publishes the ZIP on [GitHub Releases](https://github.com/LotemAm/quickkee/releases) and the other submits it for Chrome Web Store review. Use **Re-run failed jobs** to retry only the failed job.
+
 ## Cloud sync
 
 Open QuickKee's options, connect Dropbox or Google Drive, and choose a `.kdbx` file. QuickKee shows whether the vault is synced, waiting to upload, or working from its offline cache. If local and remote changes overlap, the vaults are merged on save.
