@@ -307,6 +307,16 @@ export async function selectClosedCredentialDestination(page: Page, optionIndex 
   });
 }
 
+export async function fillClosedCredentialName(page: Page, name: string): Promise<void> {
+  await withPromptNodes(page, async (nodes, client) => {
+    const input = nodes.find(node => attribute(node, 'id') === 'entry-name');
+    if (!input) throw new Error('Credential entry name input not found');
+    await clickCdpNode(input, client);
+  });
+  await page.keyboard.press('ControlOrMeta+a');
+  await page.keyboard.insertText(name);
+}
+
 export async function selectClosedCredentialGroup(page: Page, optionIndex = 1): Promise<void> {
   await withPromptNodes(page, async (nodes, client) => {
     const select = nodes.find(node => node.nodeName === 'SELECT' && attribute(node, 'aria-label') === 'Group');

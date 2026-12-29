@@ -1,14 +1,7 @@
-import type { CredentialPromptMetadata } from '../shared/messages';
+import type { CredentialPromptCommit, CredentialPromptMetadata } from '../shared/messages';
 import { loadSettings } from '../shared/settings';
 import { CREDENTIAL_CAPTURE_TTL_MS } from '../shared/credentialCapture';
 import { resolvesDark, shadowPalette } from './shadowPalette';
-
-export interface CredentialPromptCommit {
-  captureId: string;
-  entryId?: string;
-  saveAsNew?: boolean;
-  groupId?: string;
-}
 
 export interface CredentialPromptHandlers {
   commit(request: CredentialPromptCommit): Promise<boolean>;
@@ -52,7 +45,8 @@ export class CredentialPrompt {
       this.themeLoaded = true;
       void loadSettings().then(settings => {
         this.dark = resolvesDark(settings.theme, this.doc.defaultView);
-        if (this.root && this.metadata && this.handlers) this.render(this.metadata, this.handlers);
+        const style = this.root?.querySelector('style');
+        if (style) style.textContent = this.styles();
       }).catch(() => {});
     }
     this.doc.addEventListener('keydown', this.onKeydown, true);
@@ -85,24 +79,26 @@ export class CredentialPrompt {
     void handlers.dismiss(metadata.captureId);
   }
 
-  private render(metadata: CredentialPromptMetadata, handlers: CredentialPromptHandlers): void {
-    if (!this.root) return;
+  private styles(): string {
     const palette = shadowPalette(this.dark);
-    this.root.replaceChildren();
-
-    const style = this.doc.createElement('style');
-    style.textContent = `
+    return `
       *{box-sizing:border-box}
       .panel{width:320px;max-width:calc(100vw - 32px);padding:14px;background:${palette.bg};color:${palette.text};
         border:1px solid ${palette.border};border-radius:10px;box-shadow:${palette.shadow};font:13px/1.45 system-ui,-apple-system,sans-serif}
       h2{font-size:15px;line-height:1.3;margin:0 0 6px}.site,.destination{overflow-wrap:anywhere}.site{color:${palette.muted};margin:0 0 10px}
       .destination{margin:0 0 10px}.username{color:${palette.muted}}
-      label{display:block;font-weight:600;margin:0 0 5px}select{width:100%;padding:7px 9px;margin:0 0 10px;border:1px solid ${palette.border};
-        border-radius:7px;background:${palette.bg};color:${palette.text};font:inherit;outline:none}select:focus{box-shadow:0 0 0 3px ${palette.ring}}
+      label{display:block;font-weight:600;margin:0 0 5px}input,select{width:100%;padding:7px 9px;margin:0 0 10px;border:1px solid ${palette.border};
+        border-radius:7px;background:${palette.bg};color:${palette.text};font:inherit;outline:none}input:focus,select:focus{box-shadow:0 0 0 3px ${palette.ring}}
       .actions{display:flex;gap:8px;justify-content:flex-end}.actions button{border:0;border-radius:7px;padding:7px 11px;font:600 13px system-ui;cursor:pointer}
       .primary{background:${palette.primary};color:${palette.primaryOn}}.secondary{background:${palette.hover};color:${palette.text}}
       button:disabled{opacity:.55;cursor:not-allowed}.status{min-height:19px;margin:8px 0 0;color:${palette.muted}}.status.error{color:${palette.dangerText}}
     `;
+  }
+
+  private render(metadata: CredentialPromptMetadata, handlers: CredentialPromptHandlers): void {
+    if (!this.root) return;
+    const style = this.doc.createElement('style');
+    style.textContent = this.styles();
     const panel = this.doc.createElement('section');
     panel.className = 'panel';
     panel.setAttribute('role', 'dialog');
@@ -148,25 +144,32 @@ export class CredentialPrompt {
       panel.append(label, destinationSelect);
     }
 
-    let groupSelection = metadata.rootGroupId;
-    let groupContainer: HTMLDivElement | null = null;
-    if (!metadata.retry && metadata.groups.length > 0
-      && (metadata.suggestedAction === 'save' || metadata.suggestedAction === 'choose')) {
-      groupContainer = this.doc.createElement('div');
-      groupContainer.hidden = metadata.suggestedAction === 'choose';
-      const groupLabel = this.doc.createElement('label'); groupLabel.textContent = 'Group';
-      const groupSelect = this.doc.createElement('select'); groupSelect.setAttribute('aria-label', 'Group');
-      for (const group of metadata.groups) {
-        const option = this.doc.createElement('option'); option.value = group.groupId;
-        option.textContent = `${'\u00a0\u00a0'.repeat(group.depth)}${group.name}`;
-        groupSelect.appendChild(option);
+    let newEntryFields: HTMLDivElement | null = null;
+    let titleInput: HTMLInputElement | null = null;
+    let groupSelect: HTMLSelectElement | null = null;
+    if (!metadata.retry && metadata.suggestedAction !== 'update') {
+      newEntryFields = this.doc.createElement('div');
+      newEntryFields.hidden = metadata.suggestedAction === 'choose';
+      const titleLabel = this.doc.createElement('label');
+      titleLabel.textContent = 'Entry name';
+      titleInput = this.doc.createElement('input');
+      titleInput.id = titleLabel.htmlFor = 'entry-name';
+      titleInput.autocomplete = 'off';
+      titleInput.value = titleInput.placeholder = metadata.site;
+      newEntryFields.append(titleLabel, titleInput);
+
+      if (metadata.groups.length > 0) {
+        const groupLabel = this.doc.createElement('label'); groupLabel.textContent = 'Group';
+        groupSelect = this.doc.createElement('select'); groupSelect.setAttribute('aria-label', 'Group');
+        for (const group of metadata.groups) {
+          const option = this.doc.createElement('option'); option.value = group.groupId;
+          option.textContent = `${'\u00a0\u00a0'.repeat(group.depth)}${group.name}`;
+          option.selected = group.groupId === metadata.rootGroupId;
+          groupSelect.appendChild(option);
+        }
+        newEntryFields.append(groupLabel, groupSelect);
       }
-      if (!metadata.groups.some(group => group.groupId === groupSelection))
-        groupSelection = metadata.groups[0].groupId;
-      groupSelect.value = groupSelection;
-      groupSelect.addEventListener('change', () => { groupSelection = groupSelect.value; });
-      groupContainer.append(groupLabel, groupSelect);
-      panel.appendChild(groupContainer);
+      panel.appendChild(newEntryFields);
     }
 
     const actions = this.doc.createElement('div'); actions.className = 'actions';
@@ -179,7 +182,7 @@ export class CredentialPrompt {
 
     destinationSelect?.addEventListener('change', () => {
       selection = destinationSelect?.value ?? '';
-      if (groupContainer) groupContainer.hidden = selection !== '__new__';
+      if (newEntryFields) newEntryFields.hidden = selection !== '__new__';
       primary.disabled = !selection; status.textContent = ''; status.className = 'status';
     });
     dismiss.addEventListener('click', event => { if (this.trustedAction(event)) this.dismiss(); });
@@ -187,15 +190,12 @@ export class CredentialPrompt {
       if (!this.trustedAction(event) || primary.disabled) return;
       primary.disabled = true; dismiss.disabled = true; status.textContent = 'Saving…'; status.className = 'status';
       const request: CredentialPromptCommit = { captureId: metadata.captureId };
-      if (metadata.suggestedAction === 'save') {
+      if (metadata.suggestedAction === 'save' || selection === '__new__') {
         request.saveAsNew = true;
-        if (groupContainer) request.groupId = groupSelection;
+        if (titleInput) request.title = titleInput.value;
+        if (groupSelect) request.groupId = groupSelect.value;
       }
       else if (metadata.suggestedAction === 'update' && metadata.entries[0]) request.entryId = metadata.entries[0].id;
-      else if (selection === '__new__') {
-        request.saveAsNew = true;
-        if (groupContainer) request.groupId = groupSelection;
-      }
       else if (selection) request.entryId = selection;
       void handlers.commit(request).then(ok => {
         if (this.metadata?.captureId !== metadata.captureId) return;

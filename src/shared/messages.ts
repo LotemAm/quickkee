@@ -27,6 +27,14 @@ export interface CredentialPromptMetadata {
   retry?: boolean;
 }
 
+export interface CredentialPromptCommit {
+  captureId: string;
+  entryId?: string;
+  saveAsNew?: boolean;
+  title?: string;
+  groupId?: string;
+}
+
 export type StorageDestination =
   | { kind: 'local' }
   | { kind: 'cloud'; provider: 'dropbox' | 'gdrive'; fileName: string };
@@ -91,7 +99,7 @@ export type Request =
   | { type: 'stageCredentialUsername'; username: string }
   | { type: 'stageCredentialCapture'; username: string; password: string; kind: 'login' | 'password-change' }
   | { type: 'getPendingCredentialPrompt' }
-  | { type: 'commitCredentialCapture'; captureId: string; entryId?: string; saveAsNew?: boolean; groupId?: string }
+  | ({ type: 'commitCredentialCapture' } & CredentialPromptCommit)
   | { type: 'dismissCredentialCapture'; captureId: string };
 
 // Intentional: `{}` (not `Record<string, never>`) is required so bare `Ok` is excluded from
