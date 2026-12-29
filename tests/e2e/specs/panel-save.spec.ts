@@ -81,6 +81,49 @@ test('panel: edit an entry, Save, and verify via kdbxweb re-read', async ({ cont
   }).toBe('edited-pass-123');
 });
 
+test('panel: cancel keeps a field and confirmed removal persists after Save & lock', async ({ context, extensionId }) => {
+  const panel = await openLocalhostEntry(context, extensionId);
+  await panel.setViewportSize({ width: 340, height: 680 });
+  const apply = panel.getByRole('button', { name: 'Apply changes' });
+  const add = panel.getByRole('button', { name: 'Add field' });
+  await add.click();
+  await panel.getByPlaceholder('Name', { exact: true }).fill('Reference');
+  const value = panel.getByPlaceholder('Value', { exact: true });
+  await value.fill('private field value');
+  await apply.click();
+  await panel.getByRole('button', { name: /^Save \*/ }).click();
+  await expect(panel.getByRole('button', { name: /^Saved/ })).toBeDisabled();
+  const field = async () => findEntry(await reReadKdbx(panel), 'Localhost Login')!.fields.get('Reference');
+  expect(await field()).toBeDefined();
+
+  const remove = panel.getByRole('button', { name: 'Remove field' });
+  const dialog = panel.getByRole('alertdialog', { name: 'Remove field?' });
+  await remove.click();
+  await expect(dialog).toHaveAccessibleDescription(/Reference/);
+  await expect(dialog).not.toContainText('private field value');
+  await dialog.getByRole('button', { name: 'Cancel' }).click();
+  await expect(remove).toBeFocused();
+  await expect(value).toHaveValue('private field value');
+  await expect(apply).toBeDisabled();
+  await remove.click();
+  await dialog.getByRole('button', { name: 'Remove' }).click();
+  await expect(add).toBeFocused();
+  await expect(value).toHaveCount(0);
+  await apply.click();
+  await expect(panel.getByRole('button', { name: /^Save \*/ })).toBeEnabled();
+
+  const lock = panel.getByRole('button', { name: 'Lock database' });
+  const prompt = panel.getByRole('alertdialog', { name: 'Save before locking?' });
+  await lock.click();
+  await prompt.getByRole('button', { name: 'Cancel' }).click();
+  await expect(lock).toBeFocused();
+  expect(await field()).toBeDefined();
+  await lock.click();
+  await prompt.getByRole('button', { name: 'Save & lock' }).click();
+  await expect(panel.getByPlaceholder('Master password')).toBeVisible();
+  expect(await field()).toBeUndefined();
+});
+
 test('panel: review, compare and restore a password from the saved entry history', async ({ context, extensionId }, testInfo) => {
   const panel = await openLocalhostEntry(context, extensionId);
   await panel.setViewportSize({ width: 420, height: 860 });
@@ -106,8 +149,8 @@ test('panel: review, compare and restore a password from the saved entry history
   await reveal.click();
   await expect(panel.getByText(original, { exact: true })).toBeVisible();
   await expect(save).toBeDisabled();
-  panel.once('dialog', dialog => dialog.accept());
   await panel.getByRole('button', { name: 'Restore this version' }).click();
+  await panel.getByRole('alertdialog').getByRole('button', { name: 'Restore' }).click();
   await expect(password).toHaveValue(original);
   await expect(apply).toBeDisabled();
   await expect(save).toBeEnabled();
@@ -143,6 +186,50 @@ test('panel: apply and save just an attachment on an existing entry', async ({ c
   const value = 'hash' in binary ? binary.value : binary;
   const bytes = value instanceof kdbxweb.ProtectedValue ? value.getBinary() : new Uint8Array(value);
   expect(Buffer.from(bytes)).toEqual(buffer);
+
+  await attachments.locator('input[type=file]').setInputFiles({
+    name: 'example.bin', mimeType: 'application/octet-stream', buffer: Buffer.from('replacement'),
+  });
+  const replace = panel.getByRole('alertdialog', { name: 'Replace attachment?' });
+  await expect(replace).toHaveAccessibleDescription(/example.bin/);
+  await replace.getByRole('button', { name: 'Cancel' }).click();
+  await expect(apply).toBeDisabled();
+
+  const remove = attachments.getByRole('button', { name: 'Remove example.bin' });
+  const dialog = panel.getByRole('alertdialog', { name: 'Remove attachment?' });
+  await remove.click();
+  await expect(dialog).toHaveAccessibleDescription(/example.bin/);
+  await expect(dialog.getByRole('button', { name: 'Cancel' })).toBeFocused();
+  await panel.keyboard.press('Escape');
+  await expect(remove).toBeFocused();
+  await expect(apply).toBeDisabled();
+  await remove.click();
+  await dialog.getByRole('button', { name: 'Remove' }).click();
+  await expect(remove).toHaveCount(0);
+  await expect(save).toBeDisabled();
+  await apply.click();
+  await save.click();
+  await expect(save).toBeDisabled();
+  expect(findEntry(await reReadKdbx(panel), 'Localhost Login')!.binaries.has('example.bin')).toBe(false);
+});
+
+test('panel: a group with entries requires explicit confirmation before deletion', async ({ context, extensionId }) => {
+  const panel = await openLocalhostEntry(context, extensionId);
+  const group = panel.getByRole('button', { name: 'Sites' });
+  const remove = panel.getByRole('button', { name: 'Delete group' });
+  const dialog = panel.getByRole('alertdialog', { name: 'Delete group?' });
+  await group.hover();
+  await remove.click();
+  await expect(dialog).toHaveAccessibleDescription(/Sites.*everything inside/);
+  await panel.keyboard.press('Enter');
+  await expect(dialog).toHaveCount(0);
+  await expect(panel.getByRole('button', { name: 'Localhost Login' })).toBeVisible();
+  await expect(panel.getByRole('button', { name: /^Saved/ })).toBeDisabled();
+  await group.hover();
+  await remove.click();
+  await dialog.getByRole('button', { name: 'Delete' }).click();
+  await expect(group).toHaveCount(0);
+  await expect(panel.getByRole('button', { name: /^Save \*/ })).toBeEnabled();
 });
 
 test('panel: move an entry to another group and persist it', async ({ context, extensionId }) => {

@@ -34,6 +34,25 @@ test('compact mode starts with an add button when no authenticator is configured
   expect(screen.getByLabelText('TOTP setup key or URI')).toBeTruthy();
 });
 
+test.each([true, false])('removal waits for consent and hides the setup key (compact=%s)', compact => {
+  const onChange = vi.fn();
+  const secret = 'JBSWY3DPEHPK3PXP';
+  render(<TotpSetup compact={compact} initialConfig={null} issuer="Acme" account="alice" onChange={onChange} />);
+  if (compact) fireEvent.click(screen.getByRole('button', { name: 'Add Authenticator code' }));
+  fireEvent.change(screen.getByLabelText('TOTP setup key or URI'), { target: { value: secret } });
+  onChange.mockClear();
+  const remove = screen.getByRole('button', { name: 'Remove TOTP' });
+  fireEvent.click(remove);
+  expect(screen.getByRole('alertdialog').textContent).not.toContain(secret);
+  fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+  expect(onChange).not.toHaveBeenCalled();
+  expect((screen.getByLabelText('TOTP setup key or URI') as HTMLInputElement).value).toBe(secret);
+  fireEvent.click(remove);
+  fireEvent.click(screen.getByRole('button', { name: 'Remove' }));
+  expect(onChange).toHaveBeenCalledExactlyOnceWith(null, null);
+  expect(screen.queryByRole('button', { name: 'Remove TOTP' })).toBeNull();
+});
+
 test('places an optional action immediately beside the authenticator input', () => {
   render(<TotpSetup initialConfig={null} issuer="GitHub" account="octocat" onChange={vi.fn()}
     inputAction={<button aria-label="Scan page QR" />} />);

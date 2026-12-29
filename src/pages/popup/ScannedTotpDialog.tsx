@@ -1,5 +1,6 @@
 import { useRef, useState } from 'react';
-import { AlertTriangle, Loader2, QrCode, X } from 'lucide-react';
+import { Loader2, QrCode, X } from 'lucide-react';
+import { ItemName, useConfirmation } from '../../shared/ConfirmationDialog';
 import type { TotpConfig } from '../../background/totp';
 import type { EntryView } from '../../shared/entry';
 import { scannedTotpEntryFields } from '../../shared/entryDefaults';
@@ -38,7 +39,7 @@ export function ScannedTotpDialog({ config, pageUrl, entries, groups, defaultGro
   const [password, setPassword] = useState(defaults.Password);
   const [url, setUrl] = useState(defaults.URL);
   const [submitting, setSubmitting] = useState(false);
-  const [replacePending, setReplacePending] = useState(false);
+  const { ask, dialog } = useConfirmation();
   const [error, setError] = useState('');
   const submittingRef = useRef(false);
 
@@ -49,10 +50,14 @@ export function ScannedTotpDialog({ config, pageUrl, entries, groups, defaultGro
     ? Boolean(title.trim() && groupId)
     : Boolean(selectedEntry);
 
-  async function confirm(replacing = false) {
+  async function submit(replacing = false) {
     if (!canSubmit || submittingRef.current) return;
     if (selectedEntry?.hasTotp && !replacing) {
-      setReplacePending(true);
+      ask({
+        title: 'Replace authenticator code?', icon: QrCode, confirmLabel: 'Replace',
+        description: <>The scanned key will replace the authenticator key for <ItemName>{selectedEntry.title || 'Untitled entry'}</ItemName>.</>,
+        onConfirm: () => submit(true),
+      });
       setError('');
       return;
     }
@@ -104,7 +109,6 @@ export function ScannedTotpDialog({ config, pageUrl, entries, groups, defaultGro
             <select className="input mt-1" aria-label="Destination" value={destination} disabled={submitting}
               onChange={event => {
                 setDestination(event.target.value);
-                setReplacePending(false);
                 setError('');
               }}>
               {!suggested && <option value="">Choose an entry</option>}
@@ -150,24 +154,15 @@ export function ScannedTotpDialog({ config, pageUrl, entries, groups, defaultGro
             </div>
           )}
 
-          {replacePending && selectedEntry?.hasTotp && (
-            <div className="alert-error space-y-2" role="alert">
-              <p className="flex items-center gap-1"><AlertTriangle size={14} /> This entry already has an authenticator code.</p>
-              <button className="btn-primary w-full" disabled={submitting} onClick={() => void confirm(true)}>
-                {submitting ? <><Loader2 size={15} className="animate-spin" /> Replacing…</> : 'Replace existing authenticator code'}
-              </button>
-            </div>
-          )}
+          {dialog}
           {error && <p className="alert-error" role="alert">{error}</p>}
         </div>
 
         <div className="flex gap-2 pt-3 mt-3" style={{ borderTop: '1px solid var(--border)' }}>
           <button className="btn-secondary w-full" onClick={onCancel} disabled={submitting}>Cancel</button>
-          {!replacePending && (
-            <button className="btn-primary w-full" onClick={() => void confirm()} disabled={!canSubmit || submitting}>
-              {submitting ? <><Loader2 size={15} className="animate-spin" /> Adding…</> : 'Add authenticator code'}
-            </button>
-          )}
+          <button className="btn-primary w-full" onClick={() => void submit()} disabled={!canSubmit || submitting}>
+            {submitting ? <><Loader2 size={15} className="animate-spin" /> Adding…</> : 'Add authenticator code'}
+          </button>
         </div>
       </div>
     </div>

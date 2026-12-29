@@ -96,6 +96,27 @@ describe('cloud database errors', () => {
 });
 
 describe('device quick unlock UI', () => {
+  test('asks before replacing an enrollment and only enrolls after manual unlock', async () => {
+    mocks.sendToSW.mockResolvedValueOnce({
+      ok: true, enrolled: true, corrupt: false, source: { kind: 'local', label: 'Old.kdbx' },
+    });
+    render(<UnlockScreen onUnlocked={vi.fn()} />);
+    await screen.findByText('Database: Vault.kdbx');
+    fireEvent.click(await screen.findByRole('button', { name: /set up device quick unlock/i }));
+    await enterPasswordAndUnlock();
+    const dialog = screen.getByRole('alertdialog');
+    expect(dialog).toHaveAccessibleDescription(/Old.kdbx.*Vault.kdbx/);
+    expect(dialog).not.toHaveTextContent('correct horse');
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    expect(mocks.createDeviceCredential).not.toHaveBeenCalled();
+    expect(mocks.sendToSW).not.toHaveBeenCalledWith(expect.objectContaining({ type: 'unlock' }));
+    fireEvent.keyDown(screen.getByPlaceholderText('Master password'), { key: 'Enter' });
+    fireEvent.click(screen.getByRole('button', { name: 'Replace' }));
+    await waitFor(() => expect(mocks.sendToSW).toHaveBeenCalledWith(expect.objectContaining({
+      type: 'enrollQuickUnlock', replaceExisting: true,
+    })));
+  });
+
   test('offers database creation from the locked screen', async () => {
     render(<UnlockScreen onUnlocked={vi.fn()} />);
     fireEvent.click(await screen.findByRole('button', { name: 'Create a new database' }));

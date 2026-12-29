@@ -73,9 +73,15 @@ test('prevents assigning two imported keys to the same existing entry', () => {
 });
 
 test('warns before replacing an existing entry authenticator key', () => {
-  render(<TotpImportDialog result={result} tree={tree} defaultGroupId="root" onCancel={vi.fn()} onConfirm={vi.fn()} />);
+  const onConfirm = vi.fn();
+  render(<TotpImportDialog result={result} tree={tree} defaultGroupId="root" onCancel={vi.fn()} onConfirm={onConfirm} />);
   fireEvent.change(screen.getByLabelText('Save Acme — bob@example.com'), {
     target: { value: 'existing:acme-entry' },
   });
   expect(screen.getByText('This replaces the entry’s current authenticator key.')).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: 'Import 2 keys' }));
+  expect(onConfirm).not.toHaveBeenCalled();
+  expect(screen.getByRole('alertdialog').textContent).not.toContain(result.keys[1].config.secret);
+  fireEvent.click(screen.getByRole('button', { name: 'Import & replace' }));
+  expect(onConfirm).toHaveBeenCalledOnce();
 });

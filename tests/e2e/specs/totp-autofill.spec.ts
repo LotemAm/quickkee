@@ -112,6 +112,7 @@ test('TOTP lifecycle: create, use from every surface, then remove it', async ({ 
   // Remove only the authenticator configuration, keeping the credential entry intact.
   await panel.getByRole('button', { name: 'TOTP settings' }).click();
   await panel.getByRole('button', { name: 'Remove TOTP' }).click();
+  await panel.getByRole('alertdialog').getByRole('button', { name: 'Remove' }).click();
   await panel.getByRole('button', { name: 'Apply changes' }).click();
   const saveButton = panel.getByRole('button', { name: /Save/ });
   await expect(saveButton).toContainText('Save *');

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Plus, Link, Copy, LogIn, RefreshCw, SlidersHorizontal, History, Loader2, QrCode } from 'lucide-react';
 import { sendToSW } from '../../shared/messages';
+import { useConfirmation } from '../../shared/ConfirmationDialog';
 import { useSessionLifetime } from '../../shared/useSessionLifetime';
 import { copyWithClear } from '../../shared/clipboard';
 import type { PwGenOpts } from '../../shared/pwgen';
@@ -30,6 +31,7 @@ export function CreateForm({ url, tabId, sessionKey, groups, defaultGroupId, cle
   onCreated: () => void;
 }) {
   const captureLifetime = useSessionLifetime();
+  const { ask, dialog } = useConfirmation();
   const namegen = useNameGenOptions();
   const [title, setTitle] = useState(''); const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
@@ -268,7 +270,12 @@ export function CreateForm({ url, tabId, sessionKey, groups, defaultGroupId, cle
       {restored && (
         <div className="flex items-center justify-between gap-2 rounded-md p-2 text-sm" style={{ background: 'var(--surface-2, var(--bg))', color: 'var(--text)' }}>
           <span className="flex items-center gap-1.5"><History size={14} /> Draft restored · discarded after 10 min away</span>
-          {editable && <button className="btn-secondary shrink-0" disabled={saving} onClick={() => void discardDraft()}>Discard</button>}
+          {editable && <button className="btn-secondary shrink-0" disabled={saving} onClick={() => ask({
+            title: 'Discard draft?', confirmLabel: 'Discard',
+            description: 'This will delete the restored draft and any changes you’ve made to it.',
+            onConfirm: discardDraft,
+          })}>Discard</button>}
+          {dialog}
         </div>
       )}
       {error && <p className="alert-error" role="alert">{error}</p>}

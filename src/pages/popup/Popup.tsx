@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Settings, Cloud, CloudOff, RefreshCw, PanelRight, Lock, Plus, X, TriangleAlert } from 'lucide-react';
+import { Settings, Cloud, CloudOff, RefreshCw, PanelRight, Plus, X, TriangleAlert } from 'lucide-react';
 import { useStatus } from '../../shared/useStatus';
 import { useSessionLifetime } from '../../shared/useSessionLifetime';
 import { useVaultActivity } from '../../shared/useVaultActivity';
@@ -7,7 +7,7 @@ import { LockedView } from '../../shared/LockedView';
 import { StatusPending } from '../../shared/StatusPending';
 import { sendToSW } from '../../shared/messages';
 import { SYNC_PROBLEM_TEXT, type SyncProblem } from '../../shared/syncProblem';
-import { lockVault } from '../../shared/lockVault';
+import { LockButton } from '../../shared/LockButton';
 import { loadSettings } from '../../shared/settings';
 import { applyTheme } from '../../shared/theme';
 import { DEFAULT_PWGEN, type PwGenOpts } from '../../shared/pwgen';
@@ -242,12 +242,7 @@ function UnlockedPopup({ dirty, refresh, unlockNotice, sessionKey }: {
               {!sync.online ? <CloudOff size={15} /> : sync.needsReconnect || sync.pendingUpload ? <RefreshCw size={15} /> : <Cloud size={15} />}
             </span>
           ))}
-          <button className="icon-btn" aria-label="Lock database" title="Lock database" onClick={() => {
-            const isAlive = captureLifetime();
-            void lockVault(dirty).then(() => { if (isAlive()) void refresh(); });
-          }}>
-            <Lock size={16} />
-          </button>
+          <LockButton dirty={dirty} refresh={refresh} />
           <button className="icon-btn" aria-label="Open side panel" title="Open side panel" onClick={() => tab && chrome.sidePanel.open({ tabId: tab.id })}>
             <PanelRight size={16} />
           </button>

@@ -3,6 +3,7 @@ import { Check, ShieldCheck, Monitor, Sun, Moon } from 'lucide-react';
 import { loadSettings, saveSettings, DEFAULT_SETTINGS, type Settings } from '../../shared/settings';
 import { applyTheme, type ThemeMode } from '../../shared/theme';
 import { sendToSW } from '../../shared/messages';
+import { ItemName, useConfirmation } from '../../shared/ConfirmationDialog';
 import { PasswordRulesPanel } from '../../shared/PasswordRulesPanel';
 import type { QuickUnlockStatus } from '../../shared/quickUnlock';
 import { exampleName } from '../../shared/namegen';
@@ -23,6 +24,7 @@ type CloudProviderId = typeof CLOUD_PROVIDERS[number]['id'];
 type ConnectionState = Record<CloudProviderId, boolean>;
 
 export function Options() {
+  const { ask, dialog } = useConfirmation();
   const namegen = useNameGenOptions(true);
   const [s, setS] = useState<Settings>(DEFAULT_SETTINGS);
   const [connected, setConnected] = useState<ConnectionState>({ dropbox: false, gdrive: false });
@@ -52,15 +54,22 @@ export function Options() {
     } finally { setBusyProvider(null); }
   }
 
-  async function signOut(provider: CloudProviderId) {
+  function requestSignOut(provider: CloudProviderId, label: string) {
     const removesQuickUnlock = quickUnlock?.corrupt === true || (quickUnlock?.enrolled === true
       && quickUnlock.source?.kind === 'cloud'
       && quickUnlock.source.provider === provider);
-    if (removesQuickUnlock && !window.confirm(
-      `Disconnect ${provider === 'dropbox' ? 'Dropbox' : 'Google Drive'} and remove ${quickUnlock?.corrupt
-        ? 'the damaged device quick-unlock enrollment'
-        : `device quick unlock for “${quickUnlock?.source?.label}”`}?`,
-    )) return;
+    ask({
+      title: `Sign out of ${label}?`, icon: ShieldCheck, confirmLabel: 'Sign out',
+      description: removesQuickUnlock
+        ? quickUnlock?.corrupt
+          ? 'Signing out will also remove the damaged device quick-unlock enrollment.'
+          : <>Signing out will also remove device quick unlock for <ItemName>{quickUnlock?.source?.label ?? 'the enrolled vault'}</ItemName>.</>
+        : `You’ll need to reconnect to access your ${label} files from QuickKee.`,
+      onConfirm: () => signOut(provider, removesQuickUnlock),
+    });
+  }
+
+  async function signOut(provider: CloudProviderId, removesQuickUnlock: boolean) {
     setBusyProvider(provider);
     setSignedOutProvider(null);
     try {
@@ -76,7 +85,6 @@ export function Options() {
   }
 
   async function disableQuickUnlock() {
-    if (!window.confirm('Disable device quick unlock on this device? Manual unlock will remain available.')) return;
     setQuickUnlockBusy(true); setQuickUnlockNotice('');
     try {
       const response = await sendToSW({ type: 'disableQuickUnlock' });
@@ -89,6 +97,7 @@ export function Options() {
 
   return (
     <div className="min-h-screen">
+      {dialog}
       <header className="app-header">
         <span className="app-title"><ShieldCheck size={18} className="app-logo" /> QuickKee Settings</span>
       </header>
@@ -141,7 +150,11 @@ export function Options() {
             )}
             {(quickUnlock?.enrolled || quickUnlock?.corrupt) && (
               <button className="btn-secondary" disabled={quickUnlockBusy}
-                onClick={() => { void disableQuickUnlock(); }}>
+                onClick={() => ask({
+                  title: 'Disable device quick unlock?', icon: ShieldCheck, confirmLabel: 'Disable',
+                  description: 'This removes quick unlock from this device. You can still unlock your vault manually.',
+                  onConfirm: disableQuickUnlock,
+                })}>
                 {quickUnlockBusy ? 'Disabling…' : 'Disable device quick unlock'}
               </button>
             )}
@@ -168,7 +181,7 @@ export function Options() {
                   </button>
                 )}
                 <button className="btn-secondary" disabled={!connected[id] || busyProvider === id}
-                  onClick={() => { void signOut(id); }}>
+                  onClick={() => requestSignOut(id, label)}>
                   {busyProvider === id && connected[id] ? 'Signing out…' : 'Sign out'}
                 </button>
               </div>

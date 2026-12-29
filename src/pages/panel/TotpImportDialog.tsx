@@ -1,5 +1,6 @@
 import { useMemo, useState } from 'react';
 import { AlertTriangle, KeyRound, X } from 'lucide-react';
+import { useConfirmation } from '../../shared/ConfirmationDialog';
 import type { TreeNode } from '../../shared/entry';
 import type { TotpImportAssignment, TotpImportKey, TotpImportResult } from '../../shared/totpImport';
 
@@ -59,6 +60,7 @@ export function TotpImportDialog({ result, tree, defaultGroupId, onCancel, onCon
   const initialGroup = options.groups.some(group => group.id === defaultGroupId) ? defaultGroupId : tree.groupId;
   const [newEntryGroupId, setNewEntryGroupId] = useState(initialGroup);
   const [destinations, setDestinations] = useState<Record<string, string>>({});
+  const { ask, dialog } = useConfirmation();
 
   const existingIds = result.keys
     .map(key => destinations[key.id] ?? 'new')
@@ -83,7 +85,16 @@ export function TotpImportDialog({ result, tree, defaultGroupId, onCancel, onCon
         destination: { type: 'new', groupId: newEntryGroupId, fields: newEntryFields(key) },
       };
     });
-    onConfirm(assignments);
+    const replacements = options.entries.filter(entry => entry.hasTotp && existingIds.includes(entry.id));
+    if (!replacements.length) return onConfirm(assignments);
+    ask({
+      title: replacements.length === 1 ? 'Replace authenticator code?' : 'Replace authenticator codes?',
+      icon: KeyRound, confirmLabel: 'Import & replace',
+      description: replacements.length === 1
+        ? 'Importing will replace the existing authenticator key for one entry.'
+        : `Importing will replace the existing authenticator keys for ${replacements.length} entries.`,
+      onConfirm: () => onConfirm(assignments),
+    });
   }
 
   return (
@@ -155,6 +166,7 @@ export function TotpImportDialog({ result, tree, defaultGroupId, onCancel, onCon
           {error && <p className="alert-error" role="alert">{error}</p>}
         </div>
 
+        {dialog}
         <div className="flex justify-end gap-2 pt-3" style={{ borderTop: '1px solid var(--border)' }}>
           <button className="btn" onClick={onCancel} disabled={busy}>Cancel</button>
           <button className="btn-primary" onClick={confirmImport} disabled={hasDuplicateDestination || busy}>

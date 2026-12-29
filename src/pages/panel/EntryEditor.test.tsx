@@ -1,5 +1,5 @@
 import { StrictMode, useLayoutEffect } from 'react';
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import '@testing-library/jest-dom/vitest';
 import { beforeEach, expect, test, vi } from 'vitest';
 import { EntryEditor } from './EntryEditor';
@@ -21,6 +21,10 @@ const scannedConfig = {
   secret: 'JBSWY3DPEHPK3PXP', algorithm: 'SHA1' as const, digits: 6, period: 30,
   issuer: 'Acme', account: 'alice',
 };
+
+function choose(name: string) {
+  fireEvent.click(within(screen.getByRole('alertdialog')).getByRole('button', { name }));
+}
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -107,6 +111,33 @@ test('scans a page QR into the side-panel editor without saving immediately', as
   await waitFor(() => expect(mocks.sendToSW).toHaveBeenCalledWith(expect.objectContaining({
     type: 'updateEntry', entryId: 'entry-1', totp: scannedConfig,
   })));
+});
+
+test('canceling a scanned replacement keeps the original authenticator', async () => {
+  const original = mocks.sendToSW.getMockImplementation()!;
+  const existing = { ...scannedConfig, secret: 'GEZDGNBVGY3TQOJQ' };
+  mocks.sendToSW.mockImplementation((request: { type: string }) => request.type === 'getTotpConfig'
+    ? { ok: true, config: existing } : original(request));
+  render(editor('entry-1'));
+  await screen.findByText('123456');
+  fireEvent.click(screen.getByRole('button', { name: 'TOTP settings' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Scan page QR' }));
+  const dialog = await screen.findByRole('alertdialog', { name: 'Replace authenticator code?' });
+  expect(dialog).not.toHaveTextContent(existing.secret);
+  expect(dialog).not.toHaveTextContent(scannedConfig.secret);
+  choose('Cancel');
+  expect((screen.getByLabelText('TOTP setup key or URI') as HTMLInputElement).value).toContain(existing.secret);
+  expect(screen.getByRole('button', { name: 'Apply changes' })).toBeDisabled();
+});
+
+test('a pending delete cannot follow the editor to another entry', async () => {
+  const view = render(editor('entry-1'));
+  fireEvent.click(await screen.findByRole('button', { name: 'Delete entry' }));
+  expect(screen.getByRole('alertdialog')).toHaveAccessibleDescription(/Acme/);
+  view.rerender(editor('B'));
+  await screen.findByDisplayValue('B');
+  expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+  expect(mocks.sendToSW).not.toHaveBeenCalledWith(expect.objectContaining({ type: 'deleteEntry' }));
 });
 
 test('changes an existing entry group through the same update request', async () => {
@@ -251,12 +282,11 @@ test('history loads details on demand, masks secrets, compares versions, and rel
   fireEvent.change(username, { target: { value: 'draft' } });
   expect(restore).toBeDisabled();
   fireEvent.change(username, { target: { value: 'alice' } });
-  const confirm = vi.spyOn(window, 'confirm').mockReturnValueOnce(false).mockReturnValueOnce(true);
-  try {
-    fireEvent.click(restore);
-    expect(restored).toBe(false);
-    fireEvent.click(restore);
-  } finally { confirm.mockRestore(); }
+  fireEvent.click(restore);
+  choose('Cancel');
+  expect(restored).toBe(false);
+  fireEvent.click(restore);
+  choose('Restore');
   expect(await screen.findByDisplayValue('Old title')).toBeVisible();
   expect(screen.getByDisplayValue('old secret')).toHaveAttribute('type', 'password');
   expect(onChanged).toHaveBeenCalledOnce();
@@ -327,9 +357,13 @@ test('removing a new attachment before Apply cancels the change', async () => {
   const apply = await screen.findByRole('button', { name: 'Apply changes' });
   fireEvent.click(screen.getByText('More'));
   pickAttachment('temp.txt', 'temporary');
-  const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true);
   fireEvent.click(screen.getByRole('button', { name: 'Remove temp.txt' }));
-  confirm.mockRestore();
+  expect(screen.getByRole('alertdialog')).toHaveAccessibleDescription(/temp.txt/);
+  choose('Cancel');
+  expect(apply).toBeEnabled();
+  fireEvent.click(screen.getByRole('button', { name: 'Remove temp.txt' }));
+  choose('Remove');
+  expect(screen.getByRole('button', { name: 'Add attachment' })).toHaveFocus();
   expect(apply).toBeDisabled();
   expect(screen.queryByText('temp.txt')).not.toBeInTheDocument();
   expect(mocks.sendToSW.mock.calls.some(([r]) => r.type === 'addAttachment' || r.type === 'removeAttachment')).toBe(false);
@@ -343,7 +377,12 @@ test('same-size replacements and later removals each enable Apply', async () => 
   pickAttachment('doc.txt', 'old');
   fireEvent.click(apply);
   await waitFor(() => expect(onChanged).toHaveBeenCalledOnce());
+  pickAttachment('doc.txt', 'cancelled');
+  expect(screen.getByRole('alertdialog', { name: 'Replace attachment?' })).toHaveAccessibleDescription(/doc.txt/);
+  choose('Cancel');
+  expect(apply).toBeDisabled();
   const replacement = pickAttachment('doc.txt', 'new');
+  choose('Replace');
   expect(apply).toBeEnabled();
   fireEvent.click(screen.getByRole('button', { name: 'Download doc.txt' }));
   expect(mocks.downloadBlob).toHaveBeenCalledWith('doc.txt', replacement);
@@ -356,15 +395,17 @@ test('same-size replacements and later removals each enable Apply', async () => 
   fireEvent.click(screen.getByRole('button', { name: 'Download doc.txt' }));
   expect(mocks.downloadAttachment).toHaveBeenCalledWith('entry-1', 'doc.txt');
 
-  const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true);
   fireEvent.click(screen.getByRole('button', { name: 'Remove doc.txt' }));
-  confirm.mockRestore();
+  choose('Cancel');
+  expect(apply).toBeDisabled();
+  fireEvent.click(screen.getByRole('button', { name: 'Remove doc.txt' }));
+  choose('Remove');
   expect(apply).toBeEnabled();
   expect(mocks.sendToSW).not.toHaveBeenCalledWith(expect.objectContaining({ type: 'removeAttachment' }));
   fireEvent.click(apply);
   await waitFor(() => expect(onChanged).toHaveBeenCalledTimes(3));
   expect(mocks.sendToSW).toHaveBeenCalledWith({ type: 'removeAttachment', entryId: 'entry-1', name: 'doc.txt' });
-  expect(mocks.sendToSW).toHaveBeenLastCalledWith({ type: 'getEntryHistoryCount', entryId: 'entry-1' });
+  await waitFor(() => expect(mocks.sendToSW).toHaveBeenLastCalledWith({ type: 'getEntryHistoryCount', entryId: 'entry-1' }));
   expect(apply).toBeDisabled();
 });
 
@@ -416,6 +457,7 @@ test('Apply changes tracks edits and reversions, ignoring display options and em
   fireEvent.change(view.container.querySelector('input[type="datetime-local"]')!, { target: { value: '2030-01-02T03:04' } });
   expect(apply).toBeEnabled();
   fireEvent.click(screen.getByRole('button', { name: 'Clear expiry' }));
+  choose('Clear');
   expect(apply).toBeDisabled();
   fireEvent.click(screen.getByRole('button', { name: 'Credit card' }));
   expect(apply).toBeEnabled();
@@ -445,12 +487,42 @@ test('cardholder and additional fields compare trimmed names and keep track of a
   expect(apply).toBeEnabled();
   fireEvent.change(screen.getByPlaceholderText('Value'), { target: { value: '123' } });
   expect(apply).toBeDisabled();
-  fireEvent.click(screen.getByRole('button', { name: 'Remove field' }));
+  const remove = screen.getByRole('button', { name: 'Remove field' });
+  fireEvent.click(remove);
+  const dialog = screen.getByRole('alertdialog', { name: 'Remove field?' });
+  expect(dialog).toHaveAccessibleDescription(/Reference/);
+  expect(dialog).not.toHaveTextContent('123');
+  fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }));
+  expect(dialog).not.toBeInTheDocument();
+  expect(screen.getByPlaceholderText('Name')).toHaveValue('Reference');
+  expect(screen.getByPlaceholderText('Value')).toHaveValue('123');
+  expect(apply).toBeDisabled();
+  fireEvent.click(remove);
+  fireEvent.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Remove' }));
+  expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+  expect(screen.getByRole('button', { name: 'Add field' })).toHaveFocus();
+  expect(screen.queryByPlaceholderText('Name')).not.toBeInTheDocument();
   expect(apply).toBeEnabled();
+  expect(entryMutations()).toHaveLength(1);
   fireEvent.click(apply);
   await waitFor(() => expect(onChanged).toHaveBeenCalledTimes(2));
   expect(entryMutations()[1].removeKeys).toEqual(['Reference']);
   expect(apply).toBeDisabled();
+});
+
+test('dismissing removal keeps an unnamed field and blocks editor shortcuts while open', async () => {
+  render(editor(null));
+  fireEvent.click(await screen.findByRole('button', { name: 'Add field' }));
+  fireEvent.change(screen.getByPlaceholderText('Value'), { target: { value: 'private' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Remove field' }));
+  const dialog = screen.getByRole('alertdialog');
+  expect(dialog).toHaveAccessibleDescription(/unnamed field/);
+  expect(dialog).not.toHaveTextContent('private');
+  fireEvent.keyDown(dialog, { key: 'c', ctrlKey: true });
+  expect(mocks.copyWithClear).not.toHaveBeenCalled();
+  fireEvent(dialog, new Event('cancel', { cancelable: true }));
+  expect(dialog).not.toBeInTheDocument();
+  expect(screen.getByPlaceholderText('Value')).toHaveValue('private');
 });
 
 test('restoring the displayed expiry keeps the original seconds and reserved fields cannot create changes', async () => {
@@ -461,6 +533,10 @@ test('restoring the displayed expiry keeps the original seconds and reserved fie
   const view = render(editor('A'));
   const apply = await screen.findByRole('button', { name: 'Apply changes' });
   fireEvent.click(screen.getByRole('button', { name: 'Clear expiry' }));
+  choose('Cancel');
+  expect(apply).toBeDisabled();
+  fireEvent.click(screen.getByRole('button', { name: 'Clear expiry' }));
+  choose('Clear');
   expect(apply).toBeEnabled();
   fireEvent.change(view.container.querySelector('input[type="datetime-local"]')!, { target: { value: '2030-01-02T03:04' } });
   expect(apply).toBeDisabled();
@@ -960,7 +1036,6 @@ test.each(['createEntry', 'updateEntry', 'deleteEntry', 'addAttachment', 'remove
       entry: { ...entry('A'), attachments: [{ name: 'old.txt', size: 8 }] } });
     return original(request);
   });
-  const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true);
   const callbacks = { onChanged: vi.fn(), onCreated: vi.fn(), onDeleted: vi.fn() };
   const view = render(editor(type === 'createEntry' ? null : 'A', callbacks));
   await screen.findByRole('button', { name: type === 'createEntry' ? 'Create' : 'Apply changes' });
@@ -971,6 +1046,10 @@ test.each(['createEntry', 'updateEntry', 'deleteEntry', 'addAttachment', 'remove
     if (type === 'updateEntry') fireEvent.change(screen.getByLabelText('Username'), { target: { value: 'edited' } });
     const name = { createEntry: 'Create', updateEntry: 'Apply changes', deleteEntry: 'Delete entry', removeAttachment: 'Remove old.txt' }[type];
     fireEvent.click(screen.getByRole('button', { name }));
+    if (type === 'deleteEntry' || type === 'removeAttachment') {
+      expect(mocks.sendToSW).not.toHaveBeenCalledWith(expect.objectContaining({ type }));
+      choose(type === 'deleteEntry' ? 'Delete' : 'Remove');
+    }
   }
   if (type === 'addAttachment' || type === 'removeAttachment') {
     fireEvent.click(screen.getByRole('button', { name: 'Apply changes' }));
@@ -985,7 +1064,6 @@ test.each(['createEntry', 'updateEntry', 'deleteEntry', 'addAttachment', 'remove
   expect(callbacks.onDeleted).not.toHaveBeenCalled();
   expect(screen.queryByText('private.txt')).not.toBeInTheDocument();
   expect(mocks.sendToSW.mock.calls.filter(([request]) => request.type === type)).toHaveLength(1);
-  confirm.mockRestore();
 });
 
 test('late attachment download errors do not appear in a replacement editor', async () => {
@@ -1097,7 +1175,10 @@ test.each(['selected', 'clear button', 'empty input', 'untouched'] as const)(
     fireEvent.click(screen.getByText('More'));
     const dateInput = view.container.querySelector('input[type="datetime-local"]')!;
     if (action !== 'untouched') fireEvent.change(dateInput, { target: { value: '2030-06-15T12:34' } });
-    if (action === 'clear button') fireEvent.click(screen.getByRole('button', { name: 'Clear expiry' }));
+    if (action === 'clear button') {
+      fireEvent.click(screen.getByRole('button', { name: 'Clear expiry' }));
+      choose('Clear');
+    }
     if (action === 'empty input') fireEvent.change(dateInput, { target: { value: '' } });
     fireEvent.click(screen.getByRole('button', { name: 'Create' }));
     await waitFor(() => expect(onCreated).toHaveBeenCalledWith('created', 'group-1'));

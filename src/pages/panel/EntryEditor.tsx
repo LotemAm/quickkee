@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { Copy, Check, Eye, EyeOff, X, Plus, Trash2, RefreshCw, SlidersHorizontal, Paperclip, Download, ChevronDown, QrCode, Loader2, KeyRound, CreditCard } from 'lucide-react';
+import { ItemName, useConfirmation } from '../../shared/ConfirmationDialog';
 import { sendToSW } from '../../shared/messages';
 import { useSessionLifetime } from '../../shared/useSessionLifetime';
 import { CARD_FLAG_KEY, CARDHOLDER_NAME_KEY, STANDARD_ENTRY_KEYS, type EntryView, type AttachmentMeta } from '../../shared/entry';
@@ -97,6 +98,7 @@ function SelectedEntryEditor({ entryId, groupId, groups, clearSecs, pwgen, onCha
   const [historyRefresh, setHistoryRefresh] = useState(0);
   const [notes, setNotes] = useState('');
   const [custom, setCustom] = useState<CustomField[]>([]);
+  const { ask, dialog } = useConfirmation();
   const [deleteError, setDeleteError] = useState('');
   const [saveError, setSaveError] = useState('');
   const [opts, setOpts] = useState<PwGenOpts>(pwgen);
@@ -114,6 +116,8 @@ function SelectedEntryEditor({ entryId, groupId, groups, clearSecs, pwgen, onCha
   const selectedGroupId = group.selected;
   const scanVersionRef = useRef(0);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const addAttachmentRef = useRef<HTMLButtonElement>(null);
+  const addFieldRef = useRef<HTMLButtonElement>(null);
   const noClass = !opts.lower && !opts.upper && !opts.digits && !opts.symbols;
   const { copy, state: clipState, cancel } = useClipboardTimer(clearSecs);
   useEffect(() => {
@@ -176,7 +180,7 @@ function SelectedEntryEditor({ entryId, groupId, groups, clearSecs, pwgen, onCha
   useEffect(() => {
     const isAlive = captureLifetime();
     const onKey = (ev: KeyboardEvent) => {
-      if (!isAlive() || !e || restoring || !ev.ctrlKey) return;
+      if (!isAlive() || !e || restoring || !ev.ctrlKey || document.querySelector('dialog[open]')) return;
       const active = document.activeElement;
       if (active?.closest('[data-entry-history]')) return;
       const inputFocused = active instanceof HTMLInputElement || active instanceof HTMLTextAreaElement;
@@ -290,9 +294,18 @@ function SelectedEntryEditor({ entryId, groupId, groups, clearSecs, pwgen, onCha
     try {
       const result = await scanVisibleTabForTotp();
       if (!isAlive() || scanVersion !== scanVersionRef.current) return;
-      setInitialTotp(result.config);
-      setTotp(result.config);
-      setTotpError('');
+      const applyScannedKey = () => {
+        setInitialTotp(result.config);
+        setTotp(result.config);
+        setTotpError('');
+      };
+      if (totp && !sameTotp(totp, result.config)) {
+        ask({
+          title: 'Replace authenticator code?', icon: QrCode, confirmLabel: 'Replace',
+          description: 'The scanned key will replace the current authenticator key for this entry.',
+          onConfirm: applyScannedKey,
+        });
+      } else applyScannedKey();
     } catch (error) {
       if (isAlive() && scanVersion === scanVersionRef.current) {
         setScanTotpError(error instanceof Error ? error.message : 'Could not scan the visible page. Try again.');
@@ -387,7 +400,6 @@ function SelectedEntryEditor({ entryId, groupId, groups, clearSecs, pwgen, onCha
   async function del() {
     const isAlive = captureLifetime();
     if (!isAlive() || !e || entryId === null || e.id !== entryId) return;
-    if (!confirm('Delete this entry?')) return;
     try {
       const r = await sendToSW({ type: 'deleteEntry', entryId: e.id });
       if (!isAlive()) return;
@@ -399,17 +411,31 @@ function SelectedEntryEditor({ entryId, groupId, groups, clearSecs, pwgen, onCha
     const file = ev.target.files?.[0];
     ev.target.value = '';
     if (!file || applying || entryId === null) return;
-    setAttachError('');
-    setAttachmentEdits(current => new Map(current).set(file.name, file));
+    const attach = () => {
+      setAttachError('');
+      setAttachmentEdits(current => new Map(current).set(file.name, file));
+    };
+    if (!attachments.some(a => a.name === file.name)) return attach();
+    ask({
+      title: 'Replace attachment?', confirmLabel: 'Replace', icon: Paperclip,
+      description: <>The selected file will replace <ItemName>{file.name}</ItemName> in this entry.</>,
+      onConfirm: attach,
+    });
   }
   function removeAttachment(name: string) {
     if (!e || applying || entryId === null) return;
-    if (!confirm(`Remove attachment "${name}"?`)) return;
-    setAttachError('');
-    const edits = new Map(attachmentEdits);
-    if (e.attachments.some(a => a.name === name)) edits.set(name, null);
-    else edits.delete(name);
-    setAttachmentEdits(edits);
+    ask({
+      title: 'Remove attachment?', confirmLabel: 'Remove',
+      description: <>This will remove <ItemName>{name}</ItemName> from this entry.</>,
+      onConfirm: () => {
+        setAttachError('');
+        const edits = new Map(attachmentEdits);
+        if (e.attachments.some(a => a.name === name)) edits.set(name, null);
+        else edits.delete(name);
+        setAttachmentEdits(edits);
+        addAttachmentRef.current?.focus();
+      },
+    });
   }
   async function download(name: string) {
     const isAlive = captureLifetime();
@@ -423,6 +449,7 @@ function SelectedEntryEditor({ entryId, groupId, groups, clearSecs, pwgen, onCha
   }
   return (<>
   {header}
+  {dialog}
   <div className="overflow-auto flex-1" inert={restoring}>
     {clipState && <ClipboardBar state={clipState} onCancel={cancel} />}
     <div className="p-4">
@@ -459,11 +486,19 @@ function SelectedEntryEditor({ entryId, groupId, groups, clearSecs, pwgen, onCha
             <button className="icon-btn" aria-label={`Copy ${f.key}`} title={`Copy ${f.key}`} onClick={() => copy(f.value, f.key || 'Field')}>
               <Copy size={15} />
             </button>
-            <button className="icon-btn" aria-label="Remove field" title="Remove field" onClick={() => setCustom(c => c.filter((_, j) => j !== i))}>
+            <button className="icon-btn" aria-label="Remove field" title="Remove field" onClick={() => ask({
+              title: 'Remove field?', confirmLabel: 'Remove',
+              description: <>This will remove {f.key.trim() ? <ItemName>{f.key.trim()}</ItemName> : 'this unnamed field'} and its value from the entry.</>,
+              onConfirm: () => {
+                setCustom(fields => fields.filter(field => field !== f));
+                addFieldRef.current?.focus();
+              },
+            })}>
               <Trash2 size={15} />
             </button>
           </div>))}
-        <button className="btn-xs mb-3" aria-label="Add field" title="Add field" onClick={() => setCustom(c => [...c, { key: '', value: '' }])}>
+        <button ref={addFieldRef} className="btn-xs mb-3" aria-label="Add field" title="Add field"
+          onClick={() => setCustom(c => [...c, { key: '', value: '' }])}>
           <Plus size={14} /> Add field
         </button>
 
@@ -522,7 +557,7 @@ function SelectedEntryEditor({ entryId, groupId, groups, clearSecs, pwgen, onCha
                   </button>
                 </div>))}
               <input ref={fileInputRef} type="file" className="hidden" onChange={onFilePicked} />
-              <button className="btn-xs" aria-label="Add attachment"
+              <button ref={addAttachmentRef} className="btn-xs" aria-label="Add attachment"
                 title={entryId === null ? 'Save the entry first' : 'Add attachment'}
                 disabled={entryId === null || applying} onClick={() => fileInputRef.current?.click()}>
                 <Plus size={14} /> Add attachment
@@ -546,7 +581,11 @@ function SelectedEntryEditor({ entryId, groupId, groups, clearSecs, pwgen, onCha
                 else setExpires(v ? (isCard ? cardExpiryFromMonthInput(v) : new Date(v).getTime()) : null);
               }} />
             {expires != null && (
-              <button className="icon-btn" aria-label="Clear expiry" title="Clear expiry" onClick={() => setExpires(null)}>
+              <button className="icon-btn" aria-label="Clear expiry" title="Clear expiry" onClick={() => ask({
+                title: 'Clear expiry date?', confirmLabel: 'Clear',
+                description: 'This will remove the expiry date from this entry.',
+                onConfirm: () => setExpires(null),
+              })}>
                 <X size={15} />
               </button>)}
           </div>
@@ -572,7 +611,11 @@ function SelectedEntryEditor({ entryId, groupId, groups, clearSecs, pwgen, onCha
           {entryId !== null && (
             <button className="btn-xs mt-1" aria-label="Delete entry" title="Delete entry"
               style={{ color: 'var(--danger-text)', background: 'var(--danger-tint)' }}
-              onClick={del}>
+              onClick={() => ask({
+                title: 'Delete entry?', confirmLabel: 'Delete',
+                description: <>This will delete {e.title.trim() ? <ItemName>{e.title}</ItemName> : 'this untitled entry'} and its attachments.</>,
+                onConfirm: del,
+              })}>
               <Trash2 size={15} /> Delete
             </button>
           )}

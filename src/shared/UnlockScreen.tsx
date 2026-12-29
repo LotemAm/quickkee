@@ -1,6 +1,7 @@
 import { useState, useEffect } from 'react';
 import { ShieldCheck, FileKey, KeyRound, Lock, HardDrive, Box, Cloud, Loader2 } from 'lucide-react';
 import { sendToSW } from './messages';
+import { ItemName, useConfirmation } from './ConfirmationDialog';
 import { pickAndStoreDb, pickKeyFile, readStoredKeyBytes } from './pickFile';
 import { loadHandle, ensurePermission, loadKeyHandle, clearKeyHandle, loadLastCloud, saveLastCloud, clearLastCloud } from '../background/fileHandle';
 import { CloudConnect } from './CloudConnect';
@@ -54,6 +55,7 @@ const CreateDatabaseView = lazyComponent(() => import('./CreateDatabase'), 'Crea
 const preloadCreateDatabase = () => { void CreateDatabaseView.preload(); };
 
 export function UnlockScreen({ onUnlocked }: { onUnlocked: (notice?: string) => void }) {
+  const { ask, dialog } = useConfirmation();
   const [src, setSrc] = useState<'local' | 'dropbox' | 'gdrive'>('local');
   const [picked, setPicked] = useState<RemoteFile | null>(null);
   const [dbName, setDbName] = useState<string | null>(null);
@@ -104,6 +106,17 @@ export function UnlockScreen({ onUnlocked }: { onUnlocked: (notice?: string) => 
     : picked ? { kind: 'cloud', provider: src, fileId: picked.fileId } : null;
   const selectedHasQuickUnlock = quickStatus?.enrolled === true && !!quickStatus.source
     && quickUnlockSourceMatches(quickStatus.source, selectedSource);
+  function requestUnlock() {
+    if (!setupQuickUnlock || !quickStatus?.enrolled) return unlock();
+    // Successful unlock can unmount this screen before enrollment starts.
+    ask({
+      title: 'Replace device quick unlock?', icon: ShieldCheck, confirmLabel: 'Replace',
+      description: <>After unlocking, replace quick unlock for <ItemName>{quickStatus.source?.label ?? 'the enrolled vault'}</ItemName> with
+        quick unlock for <ItemName>{(src === 'local' ? dbName : picked?.name) ?? 'the selected vault'}</ItemName>?</>,
+      onConfirm: unlock,
+    });
+  }
+
   async function unlock() {
     setErr(''); setCloudErr(false); setUnlocking(true);
     let keyBytes: number[] | null = null;
@@ -144,11 +157,6 @@ export function UnlockScreen({ onUnlocked }: { onUnlocked: (notice?: string) => 
           ? { kind: 'local', label: dbName! }
           : { kind: 'cloud', provider: src, fileId: picked!.fileId, label: picked!.name };
         const replaceExisting = quickStatus?.enrolled === true;
-        if (replaceExisting && !window.confirm(
-          `Replace device quick unlock for “${quickStatus.source?.label ?? 'the enrolled vault'}” with “${source.label}”?`,
-        )) {
-          setPwd(''); onUnlocked(); return;
-        }
         let proof: Awaited<ReturnType<typeof createDeviceCredential>> | null = null;
         try {
           quickUnlockInfo('ui.enrollment-started', {
@@ -210,6 +218,7 @@ export function UnlockScreen({ onUnlocked }: { onUnlocked: (notice?: string) => 
 
   return (
     <div className="p-4">
+      {dialog}
       <div className="card space-y-3">
         <div className="app-title justify-center text-base">
           <ShieldCheck size={20} className="app-logo" /> QuickKee
@@ -281,7 +290,7 @@ export function UnlockScreen({ onUnlocked }: { onUnlocked: (notice?: string) => 
         <div className="flex gap-2">
           {/* eslint-disable-next-line jsx-a11y/no-autofocus -- intentional: the unlock screen focuses its primary input */}
           <input type="password" className="input min-w-0 flex-1" placeholder="Master password" value={pwd} autoFocus
-            onChange={e => setPwd(e.target.value)} onKeyDown={e => e.key === 'Enter' && canUnlock && !unlocking && unlock()} />
+            onChange={e => setPwd(e.target.value)} onKeyDown={e => e.key === 'Enter' && canUnlock && !unlocking && requestUnlock()} />
           <IconTooltipButton className="icon-btn btn-toggle"
             label="Set up device quick unlock after this unlock" aria-pressed={setupQuickUnlock}
             tooltipId="quick-unlock-tooltip" tooltipTitle="Quick unlock"
@@ -301,7 +310,7 @@ export function UnlockScreen({ onUnlocked }: { onUnlocked: (notice?: string) => 
         )}
         <div className="flex gap-2">
           <button className="btn-primary min-w-0 flex-1"
-            disabled={!canUnlock || unlocking || (src === 'local' && !dbName)} onClick={unlock}>
+            disabled={!canUnlock || unlocking || (src === 'local' && !dbName)} onClick={requestUnlock}>
             {unlocking
               ? <><Loader2 size={15} className="animate-spin" /> Unlocking</>
               : <><Lock size={15} /> Unlock</>}

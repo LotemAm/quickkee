@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { Copy, Eye, EyeOff, Plus, SlidersHorizontal, Trash2 } from 'lucide-react';
 import { parseTotpInput, toOtpUri, type TotpConfig, type TotpCode } from '../background/totp';
 import { sendToSW } from './messages';
+import { useConfirmation } from './ConfirmationDialog';
 
 export function TotpCodeDisplay({ entryId, config, onCopy }: {
   entryId?: string;
@@ -79,6 +80,7 @@ export function TotpSetup({ initialConfig, issuer, account, onChange, resetKey, 
   const [error, setError] = useState('');
   const [showSecret, setShowSecret] = useState(false);
   const [advanced, setAdvanced] = useState(false);
+  const { ask, dialog } = useConfirmation();
 
   useEffect(() => {
     setInput(initialConfig ? toOtpUri(initialConfig) : '');
@@ -118,14 +120,19 @@ export function TotpSetup({ initialConfig, issuer, account, onChange, resetKey, 
           {showSecret ? <EyeOff size={15} /> : <Eye size={15} />}
         </button>
         {input && (
-          <button className="icon-btn" aria-label="Remove TOTP" title="Remove TOTP" onClick={() => {
-            changeInput('');
-            if (compact) setAdvanced(false);
-          }}>
+          <button className="icon-btn" aria-label="Remove TOTP" title="Remove TOTP" onClick={() => ask({
+            title: 'Remove authenticator code?', confirmLabel: 'Remove',
+            description: 'This removes the setup key from this entry. You may need it to sign in.',
+            onConfirm: () => {
+              changeInput('');
+              if (compact) setAdvanced(false);
+            },
+          })}>
             <Trash2 size={15} />
           </button>
         )}
       </div>
+      {dialog}
       {error && <p className="alert-error" role="alert">{error}</p>}
     </>
   );

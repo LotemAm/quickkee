@@ -107,12 +107,15 @@ describe('Device quick unlock', () => {
       };
       return { ok: true };
     });
-    vi.spyOn(window, 'confirm').mockReturnValue(true);
     render(<Options />);
 
     expect(await screen.findByText('Work.kdbx')).toBeVisible();
     expect(screen.getByText(/Dropbox vault/i)).toBeVisible();
     fireEvent.click(screen.getByRole('button', { name: 'Disable device quick unlock' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    expect(mocks.sendToSW).not.toHaveBeenCalledWith({ type: 'disableQuickUnlock' });
+    fireEvent.click(screen.getByRole('button', { name: 'Disable device quick unlock' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Disable' }));
 
     await screen.findByRole('status', { name: /device quick unlock disabled/i });
     expect(mocks.sendToSW.mock.calls.some(([request]) => request.type === 'disableQuickUnlock')).toBe(true);
@@ -129,11 +132,13 @@ describe('Device quick unlock', () => {
       };
       return { ok: true };
     });
-    vi.spyOn(window, 'confirm').mockReturnValue(true);
     render(<Options />);
     await screen.findByText('Work.kdbx');
 
     fireEvent.click(within(accountRow('Dropbox')).getByRole('button', { name: 'Sign out' }));
+    const dialog = screen.getByRole('alertdialog', { name: 'Sign out of Dropbox?' });
+    expect(dialog).toHaveAccessibleDescription(/quick unlock.*Work.kdbx/);
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Sign out' }));
 
     await waitFor(() => expect(mocks.sendToSW.mock.calls.some(([request]) =>
       request.type === 'disconnectCloud' && request.removeQuickUnlock === true)).toBe(true));
@@ -161,6 +166,10 @@ describe('Connected accounts', () => {
     const dropboxRow = accountRow('Dropbox');
 
     fireEvent.click(within(dropboxRow).getByRole('button', { name: 'Sign out' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    expect(mocks.sendToSW).not.toHaveBeenCalledWith(expect.objectContaining({ type: 'disconnectCloud' }));
+    fireEvent.click(within(dropboxRow).getByRole('button', { name: 'Sign out' }));
+    fireEvent.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Sign out' }));
 
     expect(await within(dropboxRow).findByRole('status')).toHaveTextContent('Signed out');
     expect(within(dropboxRow).getByRole('button', { name: 'Sign out' })).toBeDisabled();

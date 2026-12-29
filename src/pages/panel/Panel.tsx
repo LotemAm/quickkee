@@ -1,5 +1,5 @@
 import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
-import { Save, Loader2, FolderClosed, FolderOpen, FileText, CreditCard, X, Lock,
+import { Save, Loader2, FolderClosed, FolderOpen, FileText, CreditCard, X,
   ChevronRight, ChevronDown, Plus, Pencil, Trash2, Check, Paperclip, KeyRound,
   Database, ShieldCheck } from 'lucide-react';
 import { useStatus } from '../../shared/useStatus';
@@ -9,7 +9,8 @@ import { LockedView } from '../../shared/LockedView';
 import { StatusPending } from '../../shared/StatusPending';
 import { sendToSW } from '../../shared/messages';
 import { SYNC_PROBLEM_TEXT, type SyncProblem } from '../../shared/syncProblem';
-import { lockVault } from '../../shared/lockVault';
+import { LockButton } from '../../shared/LockButton';
+import { ItemName, useConfirmation } from '../../shared/ConfirmationDialog';
 import { loadSettings } from '../../shared/settings';
 import { applyTheme } from '../../shared/theme';
 import { consumeOpenEntry, watchOpenEntry } from '../../shared/openEntry';
@@ -188,6 +189,7 @@ function UnlockedPanel({ dirty, refresh, unlockNotice }: {
   dirty: boolean; refresh: () => Promise<void>; unlockNotice: string;
 }) {
   const captureLifetime = useSessionLifetime();
+  const { ask, dialog } = useConfirmation();
   const [tree, setTree] = useState<TreeNode | null>(null);
   const [selGroup, setSelGroup] = useState<string | null>(null);
   const [selEntry, setSelEntry] = useState<string | null>(null);
@@ -249,18 +251,21 @@ function UnlockedPanel({ dirty, refresh, unlockNotice }: {
     setEditing(null); await reload();
     if (isAlive()) void refresh();
   }
-  async function deleteGroup(node: TreeNode) {
-    const isAlive = captureLifetime();
-    const label = node.children.length || node.entries.length
-      ? `Delete "${node.name}" and everything inside it?`
-      : `Delete "${node.name}"?`;
-    if (!confirm(label)) return;
-    await sendToSW({ type: 'deleteGroup', groupId: node.groupId });
-    if (!isAlive()) return;
-    setSelEntry(null);
-    setCreatingEntry(false);
-    await reload();
-    if (isAlive()) void refresh();
+  function deleteGroup(node: TreeNode) {
+    const hasContents = node.children.length > 0 || node.entries.length > 0;
+    ask({
+      title: 'Delete group?', confirmLabel: 'Delete',
+      description: <>This will delete <ItemName>{node.name}</ItemName>{hasContents && ' and everything inside it'}.</>,
+      onConfirm: async () => {
+        const isAlive = captureLifetime();
+        await sendToSW({ type: 'deleteGroup', groupId: node.groupId });
+        if (!isAlive()) return;
+        setSelEntry(null);
+        setCreatingEntry(false);
+        await reload();
+        if (isAlive()) void refresh();
+      },
+    });
   }
   useEffect(() => { void reload(); }, [reload]);
   // Most panel sessions open an entry: warm the editor once the vault list is on screen.
@@ -418,16 +423,12 @@ function UnlockedPanel({ dirty, refresh, unlockNotice }: {
               ? <><Loader2 size={13} className="animate-spin" /> Saving</>
               : <><Save size={13} /> {dirty ? 'Save *' : 'Saved'}{saved && ` · ${saved}`}</>}
           </button>
-          <button className="icon-btn" aria-label="Lock database" title="Lock database" onClick={() => {
-            const isAlive = captureLifetime();
-            void lockVault(dirty).then(() => { if (isAlive()) void refresh(); });
-          }}>
-            <Lock size={16} />
-          </button>
+          <LockButton dirty={dirty} refresh={refresh} />
           <PanelActionsMenu importBusy={readingTotpQr} onImportTotp={beginTotpImport} />
         </div>
       </header>
 
+      {dialog}
       <LazyLoadAlert />
       {unlockNotice && <p role="status" className="mx-3 mt-2 text-xs" style={{ color: 'var(--text-muted)' }}>{unlockNotice}</p>}
 

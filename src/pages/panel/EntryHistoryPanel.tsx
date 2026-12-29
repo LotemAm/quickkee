@@ -3,6 +3,7 @@ import { ArrowLeft, ChevronDown, Copy, Eye, EyeOff, History, RotateCcw } from 'l
 import type { EntryHistory, HistoryField } from '../../shared/entry';
 import { sendToSW } from '../../shared/messages';
 import { useSessionLifetime } from '../../shared/useSessionLifetime';
+import { useConfirmation } from '../../shared/ConfirmationDialog';
 
 type Version = EntryHistory['versions'][number];
 type CopyValue = (value: string, label: string) => void;
@@ -44,6 +45,7 @@ function VersionPreview({ entryId, pending, copy, onRestore, history, version, i
   const [rows, setRows] = useState<HistoryField[]>();
   const [error, setError] = useState('');
   const captureLifetime = useSessionLifetime();
+  const { ask, dialog } = useConfirmation();
   const { revision } = history;
   useEffect(() => {
     let cancelled = false;
@@ -64,7 +66,6 @@ function VersionPreview({ entryId, pending, copy, onRestore, history, version, i
   async function restore() {
     const alive = captureLifetime();
     if (pending || !alive()) return;
-    if (!confirm(`Restore the version from ${timestamp(version)}? This replaces the current fields, authenticator and attachments. The group stays the same. Save the vault to keep this change.`)) return;
     try { await onRestore(revision, version.index); }
     catch (e) { if (alive()) setError(e instanceof Error ? e.message : 'Could not restore this version.'); }
   }
@@ -110,9 +111,15 @@ function VersionPreview({ entryId, pending, copy, onRestore, history, version, i
           {!visible.length && <p>No differences.</p>}
         </div>
         {pending && <p className="text-xs text-[var(--text-muted)]">Apply or discard pending edits before restoring.</p>}
-        <button className="btn-xs disabled:opacity-50" disabled={pending} onClick={restore}>
+        <button className="btn-xs disabled:opacity-50" disabled={pending} onClick={() => ask({
+          title: 'Restore this version?', icon: RotateCcw, confirmLabel: 'Restore',
+          description: <>The version from {timestamp(version)} will replace the current fields, authenticator and attachments.
+            The group stays the same. Save the vault to keep this change.</>,
+          onConfirm: restore,
+        })}>
           <RotateCcw size={14} /> Restore this version
         </button>
+        {dialog}
       </>}
   </div>;
 }

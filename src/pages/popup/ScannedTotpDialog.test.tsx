@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from '@testing-library/react';
+import { fireEvent, render, screen, within } from '@testing-library/react';
 import type { EntryView } from '../../shared/entry';
 import { ScannedTotpDialog } from './ScannedTotpDialog';
 
@@ -99,8 +99,14 @@ test('requires a second explicit confirmation before replacing existing TOTP', (
 
   fireEvent.click(screen.getByRole('button', { name: 'Add authenticator code' }));
   expect(props.onConfirm).not.toHaveBeenCalled();
-  expect(screen.getByRole('alert').textContent).toContain('already has an authenticator code');
+  const dialog = screen.getByRole('alertdialog', { name: 'Replace authenticator code?' });
+  expect(dialog.textContent).toContain('Acme login');
+  expect(dialog.textContent).not.toContain(config.secret);
+  fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }));
+  expect(props.onConfirm).not.toHaveBeenCalled();
+  expect(props.onCancel).not.toHaveBeenCalled();
 
-  fireEvent.click(screen.getByRole('button', { name: 'Replace existing authenticator code' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Add authenticator code' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Replace' }));
   expect(props.onConfirm).toHaveBeenCalledWith({ type: 'existing', entryId: 'entry-1' });
 });

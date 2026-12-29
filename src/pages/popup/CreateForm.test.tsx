@@ -1,5 +1,5 @@
 import '@testing-library/jest-dom/vitest';
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import type { Request } from '../../shared/messages';
 import { DEFAULT_PWGEN } from '../../shared/pwgen';
 import { CreateForm } from './CreateForm';
@@ -34,6 +34,21 @@ beforeEach(() => {
   vi.stubGlobal('chrome', { sidePanel: { open: vi.fn().mockResolvedValue(undefined) }, storage: { local: {
     get: vi.fn().mockResolvedValue({}), set: vi.fn().mockResolvedValue(undefined),
   } } });
+});
+
+test('discarding a restored draft requires confirmation', async () => {
+  await setup({ url: 'https://example.test', entryUrl: 'https://example.test/', groupId: 'root',
+    title: 'Private draft', username: 'alice', password: 'secret', opts: DEFAULT_PWGEN, savedAt: Date.now() });
+  const discard = screen.getByRole('button', { name: 'Discard' });
+  fireEvent.click(discard);
+  expect(screen.getByRole('alertdialog')).not.toHaveTextContent('secret');
+  fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+  expect(mocks.clear).not.toHaveBeenCalled();
+  expect(screen.getByPlaceholderText('Title')).toHaveValue('Private draft');
+  fireEvent.click(discard);
+  fireEvent.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Discard' }));
+  await waitFor(() => expect(screen.getByPlaceholderText('Title')).toHaveValue(''));
+  expect(mocks.clear).toHaveBeenCalledOnce();
 });
 
 test('generated username is retained in the recovery draft and submitted with the entry', async () => {
