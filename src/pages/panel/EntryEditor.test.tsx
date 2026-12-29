@@ -550,7 +550,8 @@ test('Apply compares authenticator settings by value and blocks invalid input', 
   mocks.sendToSW.mockImplementation((request: { type: string }) => request.type === 'getTotpConfig'
     ? { ok: true, config: scannedConfig } : original(request));
   render(editor('entry-1'));
-  const apply = await screen.findByRole('button', { name: 'Apply changes' });
+  await screen.findByText('123456');
+  const apply = screen.getByRole('button', { name: 'Apply changes' });
   fireEvent.click(screen.getByRole('button', { name: 'TOTP settings' }));
   const input = screen.getByLabelText('TOTP setup key or URI') as HTMLInputElement;
   const uri = input.value;
@@ -990,7 +991,7 @@ test.each(['success', 'failure'])('old QR %s cannot finish or replace a newer se
   const oldScan = deferred<unknown>();
   const currentScan = deferred<unknown>();
   mocks.scanVisibleTabForTotp.mockReturnValueOnce(oldScan.promise).mockReturnValueOnce(currentScan.promise);
-  const view = render(editor('entry-1'));
+  const view = await act(async () => render(editor('entry-1')));
   await screen.findByDisplayValue('Acme');
   fireEvent.click(screen.getByRole('button', { name: 'Add Authenticator code' }));
   fireEvent.click(screen.getByRole('button', { name: 'Scan page QR' }));
