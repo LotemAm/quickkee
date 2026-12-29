@@ -111,8 +111,8 @@ function finishOpen(ctx: SwContext, autoCloseHours: number): void {
   ctx.publishStatus?.();
 }
 
-/** Optional presentation work cannot turn a committed open into a reported failure. */
-function refreshAfterOpen(ctx: SwContext): void {
+/** Optional presentation work cannot turn a committed change into a reported failure. */
+function refreshIcons(ctx: SwContext): void {
   try { void Promise.resolve(ctx.refreshAllIcons()).catch(() => {}); }
   catch { /* The session is already committed. */ }
 }
@@ -133,7 +133,7 @@ async function openLocalVault(
   opening.opened(session);
   opening.install(handle, { kind: 'local', handleId: 'db' });
   finishOpen(ctx, settings.autoCloseHours);
-  refreshAfterOpen(ctx);
+  refreshIcons(ctx);
 }
 
 async function openCloudVault(
@@ -158,7 +158,7 @@ async function openCloudVault(
     },
   }, password, keyFile);
   opening.guard();
-  refreshAfterOpen(ctx);
+  refreshIcons(ctx);
   return outcome;
 }
 
@@ -416,6 +416,23 @@ export function makeRouter(ctx: SwContext) {
             (!sender.url || !ctx.vault.isOpen() || !ctx.vault.entryAvailableForPage(req.entryId, sender.url)))
           return { ok: false, error: 'forbidden' };
         return { ok: true, entry: ctx.vault.getEntry(req.entryId) };
+      case 'getEntryHistoryCount':
+      case 'getEntryHistory':
+      case 'getEntryHistoryVersion':
+      case 'restoreEntryHistory': {
+        if (!isExtensionPage(sender, 'panel')) return { ok: false, error: 'forbidden' };
+        if (!ctx.vault.isOpen()) return { ok: false, error: 'locked' };
+        try {
+          if (req.type === 'getEntryHistoryCount') return { ok: true, count: ctx.vault.getEntryHistoryCount(req.entryId) };
+          if (req.type === 'getEntryHistory') return { ok: true, history: ctx.vault.getEntryHistory(req.entryId) };
+          if (req.type === 'getEntryHistoryVersion') {
+            return { ok: true, rows: ctx.vault.getEntryHistoryVersion(req.entryId, req.revision, req.index, req.compareIndex) };
+          }
+          ctx.vault.restoreEntryHistory(req.entryId, req.revision, req.index);
+          refreshIcons(ctx);
+          return { ok: true };
+        } catch (e) { return { ok: false, error: e instanceof Error ? e.message : 'Could not access history.' }; }
+      }
       case 'getEntryNotes': {
         if (!isExtensionPage(sender, 'panel')) return { ok: false, error: 'forbidden' };
         if (!ctx.vault.isOpen()) return { ok: false, error: 'locked' };
@@ -458,7 +475,7 @@ export function makeRouter(ctx: SwContext) {
           : { ok: false, error: 'locked' };
       case 'createEntry':
         return { ok: true, entryId: ctx.vault.createEntry(req.groupId, req.fields, req.totp, req.expires) };
-      case 'updateEntry': ctx.vault.updateEntry(req.entryId, req.fields, req.expires, req.removeKeys, req.totp, req.groupId); return { ok: true };
+      case 'updateEntry': ctx.vault.updateEntry(req.entryId, req.fields, req.expires, req.removeKeys, req.totp, req.groupId, req.editId); return { ok: true };
       case 'updateGroup': ctx.vault.updateGroup(req.groupId, req.fields); return { ok: true };
       case 'createGroup': return { ok: true, groupId: ctx.vault.createGroup(req.parentId, req.name) };
       case 'deleteGroup': ctx.vault.deleteGroup(req.groupId); return { ok: true };
@@ -466,13 +483,13 @@ export function makeRouter(ctx: SwContext) {
       case 'addAttachment': {
         if (!ctx.vault.isOpen()) return { ok: false, error: 'locked' };
         try {
-          await ctx.vault.addAttachment(req.entryId, req.name, base64ToArrayBuffer(req.data));
+          await ctx.vault.addAttachment(req.entryId, req.name, base64ToArrayBuffer(req.data), req.editId);
           return { ok: true };
         } catch (e) { return { ok: false, error: e instanceof Error ? e.message : 'addAttachmentFailed' }; }
       }
       case 'removeAttachment': {
         if (!ctx.vault.isOpen()) return { ok: false, error: 'locked' };
-        try { ctx.vault.removeAttachment(req.entryId, req.name); return { ok: true }; }
+        try { ctx.vault.removeAttachment(req.entryId, req.name, req.editId); return { ok: true }; }
         catch (e) { return { ok: false, error: e instanceof Error ? e.message : 'removeAttachmentFailed' }; }
       }
       case 'getAttachment': {

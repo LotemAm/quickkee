@@ -173,6 +173,7 @@ for (const version of [3, 4] as const) {
         : await kdbxweb.Kdbx.load(saved, (await access(mode)).credentials);
       assertPreserved(reopened, version, 'worker ' + text);
       expect(entry(reopened).uuid.id).toBe(initialId);
+      entry(initial).pushHistory();
       expect(historyValues(reopened)).toEqual(historyValues(initial));
       expect(await request(page, { type: 'lock' })).toEqual({ ok: true });
       expect(await request(page, unlock)).toEqual({ ok: true });
@@ -202,6 +203,7 @@ for (const version of [3, 4] as const) {
     expect((await request(page, { type: 'save' })).ok).toBe(true);
     const reopened = await reReadKdbx(page, password);
     assertPreserved(reopened, version, 'unicode ' + text, allLineEndings);
+    entry(initial).pushHistory();
     expect(historyValues(reopened)).toEqual(historyValues(initial));
   });
 

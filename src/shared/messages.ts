@@ -1,4 +1,4 @@
-import type { EntryView, EntrySummary, TreeNode } from './entry';
+import type { EntryView, EntrySummary, TreeNode, EntryHistory, HistoryField } from './entry';
 import type { PwGenOpts } from './pwgen';
 import type { RemoteFile } from '../background/sources/cloudProvider';
 import type { DbSource } from './dbSource';
@@ -42,6 +42,10 @@ export type Request =
   | { type: 'getCardEntrySummariesForUrl'; url: string }
   | { type: 'getEntry'; entryId: string }
   | { type: 'getEntryNotes'; entryId: string }
+  | { type: 'getEntryHistoryCount'; entryId: string }
+  | { type: 'getEntryHistory'; entryId: string }
+  | { type: 'getEntryHistoryVersion'; entryId: string; revision: string; index: number; compareIndex?: number }
+  | { type: 'restoreEntryHistory'; entryId: string; revision: string; index: number }
   | { type: 'getTotpConfig'; entryId: string }
   | { type: 'getTotpCode'; entryId: string }
   | { type: 'previewTotp'; config: TotpConfig }
@@ -49,13 +53,13 @@ export type Request =
   | { type: 'getTree' }
   | { type: 'getPasswordHealthReport' }
   | { type: 'createEntry'; groupId: string; fields: Record<string, string>; totp?: TotpConfig; expires?: number | null }
-  | { type: 'updateEntry'; entryId: string; fields: Record<string, string>; expires?: number | null; removeKeys?: string[]; totp?: TotpConfig | null; groupId?: string }
+  | { type: 'updateEntry'; entryId: string; fields: Record<string, string>; expires?: number | null; removeKeys?: string[]; totp?: TotpConfig | null; groupId?: string; editId?: string }
   | { type: 'updateGroup'; groupId: string; fields: Record<string, string> }
   | { type: 'createGroup'; parentId: string; name: string }
   | { type: 'deleteGroup'; groupId: string }
   | { type: 'deleteEntry'; entryId: string }
-  | { type: 'addAttachment'; entryId: string; name: string; data: string }
-  | { type: 'removeAttachment'; entryId: string; name: string }
+  | { type: 'addAttachment'; entryId: string; name: string; data: string; editId?: string }
+  | { type: 'removeAttachment'; entryId: string; name: string; editId?: string }
   | { type: 'getAttachment'; entryId: string; name: string }
   | { type: 'save' }
   | { type: 'generatePassword'; opts?: PwGenOpts }
@@ -137,6 +141,10 @@ type OkFor = {
   getCardEntrySummariesForUrl: Ok<{ summaries: EntrySummary[] }>;
   getEntry: Ok<{ entry: EntryView | null }>;
   getEntryNotes: Ok<{ notes: string }>;
+  getEntryHistoryCount: Ok<{ count: number }>;
+  getEntryHistory: Ok<{ history: EntryHistory }>;
+  getEntryHistoryVersion: Ok<{ rows: HistoryField[] }>;
+  restoreEntryHistory: Ok;
   getTree: Ok<{ tree: TreeNode }>;
   getPasswordHealthReport: Ok<{ report: PasswordHealthReport }>;
   createEntry: Ok<{ entryId: string }>;

@@ -15,6 +15,17 @@ export const STANDARD_ENTRY_KEYS = new Set(['Title', 'UserName', 'Password', 'UR
 
 export interface EntryField { key: string; value: string; protected: boolean }
 export interface AttachmentMeta { name: string; size: number }
+export interface EntryHistory {
+  revision: string;
+  versions: { index: number; modified: number | null; changes: string[] }[];
+}
+export interface HistoryField {
+  label: string;
+  previous: string | null;
+  current: string | null;
+  secret: boolean;
+  changed: boolean;
+}
 export interface EntryView {
   id: string; title: string; username: string; url: string;
   password: string; fields: EntryField[]; expired: boolean;

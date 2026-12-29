@@ -120,6 +120,117 @@ function notesDatabase(protectedNotes: boolean, version: 3 | 4 = 3) {
   return db;
 }
 
+test.each([3, 4] as const)('KDBX %i records one version per edit and restores without losing the current version', async version => {
+  const db = notesDatabase(true, version);
+  const original = db.createEntry(db.getDefaultGroup());
+  const id = original.uuid.id;
+  original.fields.set('Password', kdbxweb.ProtectedValue.fromString('old secret'));
+  original.fields.set('Notes', kdbxweb.ProtectedValue.fromString('old notes'));
+  original.fields.set('PIN', kdbxweb.ProtectedValue.fromString('1234'));
+  original.binaries.set('note.txt', await db.createBinary(bytesOf('first')));
+  const v = new Vault();
+  await v.open(await db.save(), 'notes password', null);
+  v.updateEntry(id, { Password: 'old secret' });
+  expect(v.getEntryHistory(id).versions).toHaveLength(0);
+  expect(v.dirty).toBe(false);
+  await v.addAttachment(id, 'note.txt', bytesOf('other'), 'apply-1');
+  v.updateEntry(id, { Password: 'new secret', Notes: 'new notes' }, Date.UTC(2032, 0), ['PIN'], undefined, undefined, 'apply-1');
+  const history = v.getEntryHistory(id);
+  expect(history.versions).toHaveLength(1);
+  expect(JSON.stringify(history)).not.toContain('old secret');
+  expect(JSON.stringify(history)).not.toContain('old notes');
+  expect(history.versions[0].changes).toEqual(expect.arrayContaining(['Password', 'Notes', 'PIN', 'Expiry', 'Attachments']));
+  const rows = v.getEntryHistoryVersion(id, history.revision, 0);
+  expect(rows).toContainEqual(expect.objectContaining({ label: 'Password', previous: 'old secret', current: 'new secret', secret: true, changed: true }));
+  expect(rows).toContainEqual(expect.objectContaining({ label: 'PIN', previous: '1234', current: null, secret: true }));
+  const reopened = new Vault();
+  await reopened.open(await v.serialize(), 'notes password', null);
+  const saved = reopened.getEntryHistory(id);
+  expect(saved.versions).toHaveLength(1);
+  expect(reopened.dirty).toBe(false);
+  reopened.restoreEntryHistory(id, saved.revision, 0);
+  expect(reopened.dirty).toBe(true);
+  expect(reopened.getEntry(id)).toMatchObject({ password: 'old secret', expires: null, fields: [{ key: 'PIN', value: '1234', protected: true }] });
+  expect(reopened.getEntryNotes(id)).toBe('old notes');
+  expect(new TextDecoder().decode(reopened.getAttachmentBytes(id, 'note.txt')!)).toBe('first');
+  expect(() => reopened.restoreEntryHistory(id, saved.revision, 0)).toThrow(/changed/i);
+  const restored = await kdbxweb.Kdbx.load(await reopened.serialize(), new kdbxweb.Credentials(kdbxweb.ProtectedValue.fromString('notes password')));
+  const raw = restored.getDefaultGroup().entries[0];
+  expect(raw.fields.get('Notes')).toBeInstanceOf(kdbxweb.ProtectedValue);
+  expect(raw.history.map(item => (item.fields.get('Password') as kdbxweb.ProtectedValue).getText())).toEqual(['old secret', 'new secret']);
+  expect(raw.lastModTime).toBeGreaterThan(raw.history[1].lastModTime);
+});
+
+test('restoring a KeePass version preserves the current group and masks card data in comparisons', async () => {
+  const db = notesDatabase(false, 4);
+  const card = db.createEntry(db.getDefaultGroup());
+  const id = card.uuid.id;
+  card.fields.set(CARD_FLAG_KEY, '1');
+  card.fields.set('UserName', '123456789');
+  card.fields.set('Password', '987');
+  card.tags = ['old'];
+  card.pushHistory();
+  card.fields.set('UserName', 'other card');
+  card.tags = ['new'];
+  const vault = new Vault();
+  await vault.open(await db.save(), 'notes password', null);
+  const group = vault.createGroup(vault.getTree().groupId, 'New group');
+  vault.moveEntry(id, group);
+  const { revision, versions } = vault.getEntryHistory(id);
+  expect(versions).toHaveLength(1);
+  const rows = vault.getEntryHistoryVersion(id, revision, 0);
+  expect(rows).toContainEqual(expect.objectContaining({ label: 'Card number', secret: true, changed: true }));
+  expect(rows).toContainEqual(expect.objectContaining({ label: 'CVV', secret: true, changed: false }));
+  vault.restoreEntryHistory(id, revision, 0);
+  expect(vault.getTree().children.find(child => child.groupId === group)?.entries[0]).toMatchObject({ id, username: '123456789' });
+  const restored = vault['db']!.getDefaultGroup().groups.find(g => g.uuid.id === group)!.entries[0];
+  expect(restored.tags).toEqual(['old']);
+  expect(restored.history.at(-1)?.tags).toEqual(['new']);
+  const again = vault.getEntryHistory(id);
+  const mutation = vault.mutationVersion;
+  vault.restoreEntryHistory(id, again.revision, 0);
+  expect(vault.mutationVersion).toBe(mutation);
+});
+
+test('entry history respects count and size limits and rejects invalid or stale comparisons', async () => {
+  const v = new Vault(); await v.open(fixture(), 'correct horse', null);
+  const db = v['db']!;
+  db.meta.historyMaxItems = 2;
+  const id = v.createEntry(v.getTree().groupId, { Title: 'one' });
+  for (const Title of ['two', 'three', 'four']) v.updateEntry(id, { Title });
+  const { revision, versions } = v.getEntryHistory(id);
+  expect(versions.map(item => item.index)).toEqual([1, 0]);
+  expect(v.getEntryHistoryVersion(id, revision, 0, 1)).toContainEqual(expect.objectContaining({
+    label: 'Title', previous: 'two', current: 'three',
+  }));
+  const before = v.mutationVersion;
+  expect(() => v.restoreEntryHistory(id, revision, -1)).toThrow(/version/i);
+  expect(v.mutationVersion).toBe(before);
+  db.meta.historyMaxSize = 512;
+  v.updateEntry(id, { Notes: 'א'.repeat(300) });
+  expect(() => v.getEntryHistoryVersion(id, revision, 0)).toThrow(/changed/i);
+  v.updateEntry(id, { Notes: '' });
+  expect(v.getEntryHistory(id).versions).toHaveLength(0);
+  db.meta.historyMaxItems = 0;
+  v.updateEntry(id, { Notes: 'next' });
+  expect(v.getEntryHistory(id).versions).toHaveLength(0);
+});
+
+test('authenticator imports and removals record history without exposing the seed, and restore it exactly', async () => {
+  const v = new Vault(); await v.open(fixture(), 'correct horse', null);
+  const id = v.createEntry(v.getTree().groupId, { Title: 'example' });
+  const config = { secret: 'JBSWY3DPEHPK3PXP', algorithm: 'SHA1' as const, digits: 6, period: 30 };
+  v.importTotp([{ keyId: 'key', destination: { type: 'existing', entryId: id }, config }]);
+  v.setTotpConfig(id, config);
+  v.setTotpConfig(id, null);
+  const h = v.getEntryHistory(id);
+  expect(h.versions).toHaveLength(2);
+  expect(h.versions[0].changes).toEqual(['Authenticator']);
+  expect(JSON.stringify(v.getEntryHistoryVersion(id, h.revision, 1))).not.toContain(config.secret);
+  v.restoreEntryHistory(id, h.revision, 1);
+  expect(v.getTotpConfig(id)).toMatchObject(config);
+});
+
 const notesFormats = [
   { version: 3 as const, protectedNotes: false }, { version: 3 as const, protectedNotes: true },
   { version: 4 as const, protectedNotes: false }, { version: 4 as const, protectedNotes: true },
@@ -842,7 +953,7 @@ test('addAttachment: entry summary and tree expose hasAttachments', async () => 
   expect(sites?.entries.find(e => e.id === id)?.hasAttachments).toBe(true);
 });
 
-test('addAttachment: overwriting the same name cleans up the orphaned pool entry', async () => {
+test('addAttachment: overwritten bytes are retained only while referenced by history', async () => {
   const v = new Vault(); await v.open(fixture(), 'correct horse', null);
   const id = v.entriesForUrl('https://github.com')[0].id;
   await v.addAttachment(id, 'note.txt', bytesOf('first'));
@@ -852,10 +963,13 @@ test('addAttachment: overwriting the same name cleans up the orphaned pool entry
   expect(view.attachments).toEqual([{ name: 'note.txt', size: 'second version'.length }]);
 
   const db = v['db'] as import('kdbxweb').Kdbx;
+  expect(db.binaries.getAll()).toHaveLength(2);
+  db.meta.historyMaxItems = 1;
+  v.updateEntry(id, { Title: 'trim the old version' });
   expect(db.binaries.getAll()).toHaveLength(1);
 });
 
-test('removeAttachment: getAttachment returns null and the pool entry is gone', async () => {
+test('removeAttachment: the live entry loses access and disabling history releases the pool entry', async () => {
   const v = new Vault(); await v.open(fixture(), 'correct horse', null);
   const id = v.entriesForUrl('https://github.com')[0].id;
   await v.addAttachment(id, 'note.txt', bytesOf('hello'));
@@ -865,6 +979,9 @@ test('removeAttachment: getAttachment returns null and the pool entry is gone', 
   expect(v.getAttachmentBytes(id, 'note.txt')).toBeNull();
 
   const db = v['db'] as import('kdbxweb').Kdbx;
+  expect(db.binaries.getAll()).toHaveLength(1);
+  db.meta.historyMaxItems = 0;
+  v.updateEntry(id, { Title: 'trim all versions' });
   expect(db.binaries.getAll()).toHaveLength(0);
 });
 

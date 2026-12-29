@@ -943,6 +943,37 @@ describe('getEntry sender scope', () => {
   });
 });
 
+test('only the unlocked panel can list, compare and restore history, and stale restores fail', async () => {
+  const panel = { url: 'chrome-extension://quickkee/src/pages/panel/index.html' };
+  const { ctx, handle_ } = makeCtx();
+  await ctx.vault.open(fixture(), PW, null);
+  const entryId = ctx.vault.createEntry(ctx.vault.getTree().groupId, { Password: 'historical', URL: 'https://github.com' });
+  ctx.vault.updateEntry(entryId, { Password: 'live' });
+  const count = { type: 'getEntryHistoryCount', entryId } as const;
+  expect(await handle_(count, panel)).toEqual({ ok: true, count: 1 });
+  const list = { type: 'getEntryHistory', entryId } as const;
+  const result = await handle_(list, panel);
+  if (!result.ok || !('history' in result)) throw new Error('Missing history');
+  expect(JSON.stringify(result)).not.toContain('historical');
+  const version = { entryId, revision: result.history.revision, index: 0 };
+  const details = { type: 'getEntryHistoryVersion', ...version } as const;
+  const restore = { type: 'restoreEntryHistory', ...version } as const;
+  for (const req of [count, list, details, restore]) {
+    for (const url of ['https://github.com/', 'chrome-extension://quickkee/src/pages/popup/index.html',
+      'chrome-extension://other/src/pages/panel/index.html']) {
+      expect(await handle_(req, { url })).toEqual({ ok: false, error: 'forbidden' });
+    }
+  }
+  expect(await handle_(details, panel)).toMatchObject({ ok: true, rows: expect.arrayContaining([
+    expect.objectContaining({ label: 'Password', previous: 'historical', current: 'live' }),
+  ]) });
+  expect(await handle_(restore, panel)).toEqual({ ok: true });
+  expect(ctx.vault.getEntry(entryId)?.password).toBe('historical');
+  expect(await handle_(restore, panel)).toMatchObject({ ok: false, error: expect.stringMatching(/changed/i) });
+  ctx.vault.lock();
+  for (const req of [count, list, details, restore]) expect(await handle_(req, panel)).toEqual({ ok: false, error: 'locked' });
+});
+
 describe('panel-only Notes reads', () => {
   const panel = { url: 'chrome-extension://quickkee/src/pages/panel/index.html' } as chrome.runtime.MessageSender;
 

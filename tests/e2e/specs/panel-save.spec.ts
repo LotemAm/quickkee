@@ -81,6 +81,43 @@ test('panel: edit an entry, Save, and verify via kdbxweb re-read', async ({ cont
   }).toBe('edited-pass-123');
 });
 
+test('panel: review, compare and restore a password from the saved entry history', async ({ context, extensionId }, testInfo) => {
+  const panel = await openLocalhostEntry(context, extensionId);
+  await panel.setViewportSize({ width: 420, height: 860 });
+  const password = panel.locator('input[type="password"]').first();
+  const original = await password.inputValue();
+  const save = panel.getByRole('button', { name: /^Sav/ });
+  const apply = panel.getByRole('button', { name: 'Apply changes' });
+  await password.fill('edited history fixture');
+  await apply.click();
+  await expect(save).toBeEnabled();
+  await save.click();
+  await expect(save).toBeDisabled();
+  const stored = findEntry(await reReadKdbx(panel), 'Localhost Login')!;
+  const last = stored.history.at(-1)!;
+  expect((last.fields.get('Password') as kdbxweb.ProtectedValue).getText()).toBe(original);
+  await panel.getByRole('button', { name: `History (${stored.history.length})` }).click();
+  await panel.getByRole('button', { name: 'Compare', exact: true }).first().click();
+  const reveal = panel.getByRole('button', { name: 'Show historical Password' });
+  await expect(reveal).toBeVisible();
+  await expect(panel.getByText(original, { exact: true })).toHaveCount(0);
+  await reveal.scrollIntoViewIfNeeded();
+  await panel.screenshot({ path: testInfo.outputPath('history.png') });
+  await reveal.click();
+  await expect(panel.getByText(original, { exact: true })).toBeVisible();
+  await expect(save).toBeDisabled();
+  panel.once('dialog', dialog => dialog.accept());
+  await panel.getByRole('button', { name: 'Restore this version' }).click();
+  await expect(password).toHaveValue(original);
+  await expect(apply).toBeDisabled();
+  await expect(save).toBeEnabled();
+  await save.click();
+  await expect(save).toBeDisabled();
+  const restored = findEntry(await reReadKdbx(panel), 'Localhost Login')!;
+  expect((restored.fields.get('Password') as kdbxweb.ProtectedValue).getText()).toBe(original);
+  expect((restored.history.at(-1)!.fields.get('Password') as kdbxweb.ProtectedValue).getText()).toBe('edited history fixture');
+});
+
 test('panel: apply and save just an attachment on an existing entry', async ({ context, extensionId }) => {
   const panel = await openLocalhostEntry(context, extensionId);
   const apply = panel.getByRole('button', { name: 'Apply changes' });

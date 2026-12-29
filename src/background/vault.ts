@@ -2,7 +2,8 @@ import * as kdbxweb from 'kdbxweb';
 import { registerArgon2 } from './crypto';
 import { registerXmlParser } from './xml';
 import { parseEntryUrl, parsePageUrl, keysMatch, type EntryUrlKey } from './matcher';
-import type { EntryView, EntryField, TreeNode, EntrySummary, AttachmentMeta } from '../shared/entry';
+import type { EntryView, EntryField, TreeNode, EntrySummary, AttachmentMeta, EntryHistory } from '../shared/entry';
+import { compareEntries, restoreContent, snapshot, trimHistory } from './entryHistory';
 import { isPastExpiry } from '../shared/expiry';
 import {
   CARD_FLAG_KEY, STANDARD_ENTRY_KEYS, TOTP_KEYS, OTP_FIELD_KEY, TOTP_SEED_KEY, TOTP_SETTINGS_KEY,
@@ -41,6 +42,8 @@ export class Vault {
   private creds: kdbxweb.Credentials | null = null;
   private generation = 0;
   private version = 0;
+  private historyNonce?: string;
+  private lastEdit?: { editId: string; entryId: string; generation: number; version: number };
   /** kdbxweb's save() mutates shared header salts across awaits; never run two at once. */
   private serializeTail: Promise<unknown> = Promise.resolve();
   /** Memo of the pure URL-string parse. It cannot go stale: entry URLs are re-read on every lookup. */
@@ -269,6 +272,68 @@ export class Vault {
 
   getEntry(id: string): EntryView | null { const e = this.findEntry(id); return e ? this.toView(e) : null; }
 
+  private historyEntry(id: string) {
+    if (!this.db) throw new Error('locked');
+    const entry = this.findEntry(id);
+    if (!entry) throw new Error('no entry');
+    return entry;
+  }
+
+  // Indices can shift after trimming, merging or reopening. Dates and UUIDs alone are not unique.
+  private historyRevision(id: string) {
+    this.historyNonce ??= crypto.randomUUID();
+    return [this.historyNonce, this.generation, this.version, id].join(':');
+  }
+
+  getEntryHistoryCount(id: string) { return this.historyEntry(id).history.length; }
+
+  getEntryHistory(id: string): EntryHistory {
+    const entry = this.historyEntry(id);
+    const versions = entry.history.map((item, index) => ({
+      index, modified: item.times.lastModTime?.getTime() ?? null,
+      changes: compareEntries(item, entry.history[index + 1] ?? entry).filter(row => row.changed).map(row => row.label),
+    })).reverse();
+    return { revision: this.historyRevision(id), versions };
+  }
+
+  private versionAt(entry: kdbxweb.KdbxEntry, revision: string, index: number) {
+    if (this.historyRevision(entry.uuid.id) !== revision) throw new Error('Vault changed. Refresh history and try again.');
+    if (!Number.isInteger(index) || !entry.history[index]) throw new Error('Unknown version.');
+    return entry.history[index];
+  }
+
+  getEntryHistoryVersion(id: string, revision: string, index: number, compareIndex?: number) {
+    const entry = this.historyEntry(id);
+    const previous = this.versionAt(entry, revision, index);
+    return compareEntries(previous, compareIndex === undefined ? entry : this.versionAt(entry, revision, compareIndex));
+  }
+
+  restoreEntryHistory(id: string, revision: string, index: number) {
+    const entry = this.historyEntry(id);
+    const previous = this.versionAt(entry, revision, index);
+    if (!compareEntries(previous, entry).some(row => row.changed)) return;
+    this.editContent(entry, () => restoreContent(entry, previous), undefined, true);
+    this.markMutation();
+  }
+
+  // Multiple attachment requests and the field update from one Apply share a snapshot.
+  // Any intervening mutation or vault switch ends that batch.
+  private editContent(entry: kdbxweb.KdbxEntry, change: () => void, editId?: string, binaries = false) {
+    const last = this.lastEdit;
+    const sameEdit = editId && last?.editId === editId && last.entryId === entry.uuid.id
+      && last.generation === this.generation && last.version === this.version;
+    if (!sameEdit) snapshot(entry);
+    const previousTime = entry.lastModTime;
+    change();
+    entry.times.update();
+    // KDBX serializes seconds and merges versions by last modification time.
+    const earliest = sameEdit ? previousTime : (Math.floor(previousTime / 1000) + 1) * 1000;
+    if (entry.lastModTime < earliest) entry.times.lastModTime = new Date(earliest);
+    this.lastEdit = editId ? { editId, entryId: entry.uuid.id, generation: this.generation, version: this.version + 1 } : undefined;
+    const db = this.db!;
+    if (trimHistory(entry, db.meta) || binaries) db.cleanup({ binaries: true });
+  }
+
   getEntryNotes(id: string): string {
     if (!this.isOpen()) throw new Error('locked');
     const e = this.findEntry(id); if (!e) throw new Error('no entry');
@@ -281,10 +346,7 @@ export class Vault {
   }
 
   setTotpConfig(id: string, config: TotpConfig | null): void {
-    const e = this.findEntry(id); if (!e) throw new Error('no entry');
-    const otpUri = config ? toOtpUri(config) : null;
-    if (!this.replaceTotp(e, otpUri)) return;
-    e.times.update(); this.markMutation();
+    this.updateEntry(id, {}, undefined, undefined, config);
   }
 
   private entryUrlKey(url: string): EntryUrlKey | null {
@@ -401,7 +463,7 @@ export class Vault {
     }
     const otpUri = totp ? toOtpUri(totp) : null;
     const e = this.db.createEntry(g);
-    this.applyFields(e, fields);
+    this.applyFields(e.fields, fields);
     if (otpUri) e.fields.set(OTP_FIELD_KEY, kdbxweb.ProtectedValue.fromString(otpUri));
     if (expires !== undefined) {
       e.times.expires = expiryTime !== null;
@@ -410,29 +472,34 @@ export class Vault {
     this.markMutation(); return e.uuid.id;
   }
 
-  updateEntry(id: string, fields: Record<string, string>, expires?: number | null, removeKeys?: string[], totp?: TotpConfig | null, groupId?: string): void {
+  updateEntry(id: string, fields: Record<string, string>, expires?: number | null, removeKeys?: string[], totp?: TotpConfig | null, groupId?: string, editId?: string): void {
     const e = this.findEntry(id); if (!e) throw new Error('no entry');
     const destination = groupId === undefined ? null : this.findGroup(groupId);
     if (groupId !== undefined && !destination) throw new Error('no group');
     const otpUri = totp ? toOtpUri(totp) : null;
+    const draft = new Map(e.fields);
     let changed = false;
     for (const key of removeKeys ?? []) {
-      if (!STANDARD_ENTRY_KEYS.has(key) && !Object.hasOwn(fields, key) && e.fields.delete(key)) changed = true;
+      if (!STANDARD_ENTRY_KEYS.has(key) && !Object.hasOwn(fields, key) && draft.delete(key)) changed = true;
     }
-    if (this.applyFields(e, fields)) changed = true;
-    if (totp !== undefined && this.replaceTotp(e, otpUri)) changed = true;
+    if (this.applyFields(draft, fields)) changed = true;
+    if (totp !== undefined && this.replaceTotp(draft, otpUri)) changed = true;
     const previousExpiry = e.times.expires ? e.times.expiryTime?.getTime() ?? null : null;
-    if (expires !== undefined && expires !== previousExpiry) {
-      if (expires === null) { e.times.expires = false; }
-      else { e.times.expires = true; e.times.expiryTime = new Date(expires); }
-      changed = true;
+    const expiryChanged = expires !== undefined && expires !== previousExpiry;
+    const moving = destination && e.parentGroup !== destination;
+    if (!changed && !expiryChanged) {
+      if (moving) this.moveEntry(id, destination.uuid.id);
+      return;
     }
-    if (destination && e.parentGroup !== destination) {
-      this.db!.move(e, destination);
-      changed = true;
-    }
-    if (!changed) return;
-    e.times.update(); this.markMutation();
+    this.editContent(e, () => {
+      e.fields = draft;
+      if (expiryChanged) {
+        e.times.expires = expires !== null;
+        if (expires !== null) e.times.expiryTime = new Date(expires);
+      }
+      if (moving) this.db!.move(e, destination);
+    }, editId);
+    this.markMutation();
   }
 
   moveEntry(id: string, groupId: string): void {
@@ -472,12 +539,13 @@ export class Vault {
     let changed = false;
     for (const item of prepared) {
       if (item.kind === 'existing') {
-        if (!this.replaceTotp(item.entry, item.otpUri)) continue;
-        item.entry.times.update();
+        const draft = new Map(item.entry.fields);
+        if (!this.replaceTotp(draft, item.otpUri)) continue;
+        this.editContent(item.entry, () => { item.entry.fields = draft; });
       } else {
         const entry = this.db.createEntry(item.group);
-        this.applyFields(entry, item.assignment.destination.type === 'new' ? item.assignment.destination.fields : {});
-        this.replaceTotp(entry, item.otpUri);
+        this.applyFields(entry.fields, item.assignment.destination.type === 'new' ? item.assignment.destination.fields : {});
+        this.replaceTotp(entry.fields, item.otpUri);
       }
       changed = true;
     }
@@ -513,7 +581,7 @@ export class Vault {
     this.db.remove(e); this.markMutation();
   }
 
-  async addAttachment(entryId: string, name: string, data: ArrayBuffer): Promise<void> {
+  async addAttachment(entryId: string, name: string, data: ArrayBuffer, editId?: string): Promise<void> {
     if (!this.db) throw new Error('locked');
     const db = this.db; const session = this.generation;
     const e = this.findEntry(entryId); if (!e) throw new Error('no entry');
@@ -521,19 +589,15 @@ export class Vault {
     if (!this.isSessionCurrent(session) || this.db !== db) throw new Error('staleSession');
     const previous = e.binaries.get(name);
     if (previous && 'hash' in previous && previous.hash === bin.hash) return;
-    e.binaries.set(name, bin);
-    e.times.update();
+    this.editContent(e, () => { e.binaries.set(name, bin); }, editId, true);
     this.markMutation();
-    // Cleans up the previous pool entry if `name` was overwritten and its hash isn't shared elsewhere.
-    db.cleanup({ binaries: true });
   }
 
-  removeAttachment(entryId: string, name: string): void {
+  removeAttachment(entryId: string, name: string, editId?: string): void {
     if (!this.db) throw new Error('locked');
     const e = this.findEntry(entryId); if (!e) throw new Error('no entry');
-    if (!e.binaries.delete(name)) throw new Error('no attachment');
-    e.times.update();
-    this.db.cleanup({ binaries: true });
+    if (!e.binaries.has(name)) throw new Error('no attachment');
+    this.editContent(e, () => { e.binaries.delete(name); }, editId, true);
     this.markMutation();
   }
 
@@ -544,27 +608,27 @@ export class Vault {
     return val instanceof kdbxweb.ProtectedValue ? val.getBinary().buffer as ArrayBuffer : val;
   }
 
-  private applyFields(e: kdbxweb.KdbxEntry, fields: Record<string, string>): boolean {
+  private applyFields(target: kdbxweb.KdbxEntry['fields'], fields: Record<string, string>): boolean {
     let changed = false;
     for (const [k, val] of Object.entries(fields)) {
-      const previous = e.fields.get(k);
+      const previous = target.get(k);
       // Missing standard fields display as empty. A newly named empty custom field is still an addition.
       if ((previous !== undefined || STANDARD_ENTRY_KEYS.has(k)) && str(previous) === val) continue;
       const prot = k === 'Password' || k === OTP_FIELD_KEY || k === TOTP_SEED_KEY || k === KP_TOTP_SECRET_KEY
         || previous instanceof kdbxweb.ProtectedValue;
-      e.fields.set(k, prot ? kdbxweb.ProtectedValue.fromString(val) : val);
+      target.set(k, prot ? kdbxweb.ProtectedValue.fromString(val) : val);
       changed = true;
     }
     return changed;
   }
 
-  private replaceTotp(e: kdbxweb.KdbxEntry, otpUri: string | null): boolean {
-    const current = e.fields.get(OTP_FIELD_KEY);
+  private replaceTotp(fields: kdbxweb.KdbxEntry['fields'], otpUri: string | null): boolean {
+    const current = fields.get(OTP_FIELD_KEY);
     const same = otpUri === null ? current === undefined
       : current instanceof kdbxweb.ProtectedValue && current.getText() === otpUri;
-    if (same && !TOTP_KEYS.some(key => key !== OTP_FIELD_KEY && e.fields.has(key))) return false;
-    for (const key of TOTP_KEYS) e.fields.delete(key);
-    if (otpUri) e.fields.set(OTP_FIELD_KEY, kdbxweb.ProtectedValue.fromString(otpUri));
+    if (same && !TOTP_KEYS.some(key => key !== OTP_FIELD_KEY && fields.has(key))) return false;
+    for (const key of TOTP_KEYS) fields.delete(key);
+    if (otpUri) fields.set(OTP_FIELD_KEY, kdbxweb.ProtectedValue.fromString(otpUri));
     return true;
   }
 

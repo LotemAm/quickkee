@@ -17,6 +17,7 @@ import type { GroupOption } from '../../shared/groups';
 import { UsernameField } from '../../shared/UsernameField';
 import { useNameGenOptions } from '../../shared/namegenSettings';
 import { cardExpiryFromMonthInput, endOfCardMonth, toDateTimeInput, toMonthInput } from '../../shared/expiry';
+import { EntryHistoryPanel } from './EntryHistoryPanel';
 
 const BLANK_ENTRY: EntryView = {
   id: '', title: '', username: '', url: '', password: '',
@@ -77,10 +78,11 @@ interface EntryEditorProps {
 export function EntryEditor(props: EntryEditorProps) {
   // A selection owns every field, reveal state and async continuation below it.
   const key = props.entryId === null ? `create:${props.groupId ?? ''}` : `entry:${props.entryId}`;
-  return <SelectedEntryEditor key={key} {...props} />;
+  const [restoreCount, setRestoreCount] = useState(0);
+  return <SelectedEntryEditor key={`${key}:${restoreCount}`} {...props} onRestored={() => setRestoreCount(n => n + 1)} />;
 }
 
-function SelectedEntryEditor({ entryId, groupId, groups, clearSecs, pwgen, onChanged, onCreated, onDeleted, onClose }: EntryEditorProps) {
+function SelectedEntryEditor({ entryId, groupId, groups, clearSecs, pwgen, onChanged, onCreated, onDeleted, onClose, onRestored }: EntryEditorProps & { onRestored: () => void }) {
   const captureLifetime = useSessionLifetime();
   const namegen = useNameGenOptions();
   const [e, setE] = useState<EntryView | null>(entryId === null ? BLANK_ENTRY : null);
@@ -91,6 +93,8 @@ function SelectedEntryEditor({ entryId, groupId, groups, clearSecs, pwgen, onCha
   const [expires, setExpires] = useState<number | null>(null);
   const [applied, setApplied] = useState<AppliedEntry | null>(null);
   const [applying, setApplying] = useState(false);
+  const [restoring, setRestoring] = useState(false);
+  const [historyRefresh, setHistoryRefresh] = useState(0);
   const [notes, setNotes] = useState('');
   const [custom, setCustom] = useState<CustomField[]>([]);
   const [deleteError, setDeleteError] = useState('');
@@ -172,8 +176,9 @@ function SelectedEntryEditor({ entryId, groupId, groups, clearSecs, pwgen, onCha
   useEffect(() => {
     const isAlive = captureLifetime();
     const onKey = (ev: KeyboardEvent) => {
-      if (!isAlive() || !e || !ev.ctrlKey) return;
+      if (!isAlive() || !e || restoring || !ev.ctrlKey) return;
       const active = document.activeElement;
+      if (active?.closest('[data-entry-history]')) return;
       const inputFocused = active instanceof HTMLInputElement || active instanceof HTMLTextAreaElement;
       if (ev.key === 'c' && !inputFocused && !window.getSelection()?.toString()) {
         ev.preventDefault();
@@ -185,10 +190,10 @@ function SelectedEntryEditor({ entryId, groupId, groups, clearSecs, pwgen, onCha
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [e, copy, captureLifetime]);
+  }, [e, copy, captureLifetime, restoring]);
 
   const header = (
-    <header className="flex shrink-0 items-center justify-between gap-2 px-4 py-2" style={{ borderBottom: '1px solid var(--border)' }}>
+    <header inert={restoring} className="flex shrink-0 items-center justify-between gap-2 px-4 py-2" style={{ borderBottom: '1px solid var(--border)' }}>
       <span className="section-title mb-0">{entryId === null ? 'New entry' : 'Entry details'}</span>
       <div className="flex shrink-0 items-center gap-2">
         <div className="segmented" role="group" aria-label="Entry type">
@@ -308,6 +313,20 @@ function SelectedEntryEditor({ entryId, groupId, groups, clearSecs, pwgen, onCha
     || Object.keys(draftFields).length !== Object.keys(applied.fields).length
     || Object.entries(draftFields).some(([key, value]) => applied.fields[key] !== value));
   const saveDisabled = !!totpError || applying || (entryId !== null && !fieldsChanged && !attachmentEdits.size);
+  const pending = !!fieldsChanged || !!attachmentEdits.size || !!totpError || applying || scanningTotp || restoring;
+
+  async function restore(revision: string, index: number) {
+    const isAlive = captureLifetime();
+    if (!entryId || pending || !isAlive()) return;
+    setRestoring(true);
+    try {
+      const result = await sendToSW({ type: 'restoreEntryHistory', entryId, revision, index });
+      if (!isAlive()) return;
+      if (!result.ok) throw new Error(result.error);
+      onRestored();
+      onChanged();
+    } finally { if (isAlive()) setRestoring(false); }
+  }
 
   async function save() {
     const isAlive = captureLifetime();
@@ -326,6 +345,7 @@ function SelectedEntryEditor({ entryId, groupId, groups, clearSecs, pwgen, onCha
     }
     if (!applied) return;
     const accepted: AttachmentEdits = new Map();
+    const batch = attachmentEdits.size + Number(!!fieldsChanged) > 1 ? { editId: crypto.randomUUID() } : {};
     let appliedGroupId: string | undefined;
     setApplying(true);
     try {
@@ -333,15 +353,15 @@ function SelectedEntryEditor({ entryId, groupId, groups, clearSecs, pwgen, onCha
         const bytes = file && await file.arrayBuffer();
         if (!isAlive()) return;
         const result = await sendToSW(bytes
-          ? { type: 'addAttachment', entryId, name, data: arrayBufferToBase64(bytes) }
-          : { type: 'removeAttachment', entryId, name });
+          ? { type: 'addAttachment', entryId, name, data: arrayBufferToBase64(bytes), ...batch }
+          : { type: 'removeAttachment', entryId, name, ...batch });
         if (!isAlive()) return;
         if (!result.ok) { setSaveError(result.error); return; }
         accepted.set(name, file);
       }
       if (!fieldsChanged) return;
       const removeKeys = applied.originalKeys.filter(key => !Object.hasOwn(draftFields, key));
-      const result = await sendToSW({ type: 'updateEntry', entryId: e.id, fields, expires: draftExpires, removeKeys, totp, groupId: selectedGroupId });
+      const result = await sendToSW({ type: 'updateEntry', entryId: e.id, fields, expires: draftExpires, removeKeys, totp, groupId: selectedGroupId, ...batch });
       if (!isAlive()) return;
       if (!result.ok) { setSaveError(result.error); return; }
       // Only the submitted values were accepted. Edits made during the request stay pending.
@@ -357,7 +377,10 @@ function SelectedEntryEditor({ entryId, groupId, groups, clearSecs, pwgen, onCha
           setE(current => current && { ...current, attachments: editedAttachments(current.attachments, accepted) });
           setAttachmentEdits(new Map([...attachmentEdits].filter(([name]) => !accepted.has(name))));
         }
-        if (accepted.size || appliedGroupId) onChanged(appliedGroupId);
+        if (accepted.size || appliedGroupId) {
+          setHistoryRefresh(n => n + 1);
+          onChanged(appliedGroupId);
+        }
       }
     }
   }
@@ -400,7 +423,7 @@ function SelectedEntryEditor({ entryId, groupId, groups, clearSecs, pwgen, onCha
   }
   return (<>
   {header}
-  <div className="overflow-auto flex-1">
+  <div className="overflow-auto flex-1" inert={restoring}>
     {clipState && <ClipboardBar state={clipState} onCancel={cancel} />}
     <div className="p-4">
       <div className="card">
@@ -535,6 +558,9 @@ function SelectedEntryEditor({ entryId, groupId, groups, clearSecs, pwgen, onCha
             {e.created != null ? new Date(e.created).toLocaleString() : '—'}
           </span>
         </div>
+
+        {entryId !== null && <EntryHistoryPanel key={historyRefresh} entryId={entryId} copy={copy}
+          pending={pending} onRestore={restore} />}
 
         {deleteError && <p className="alert-error mb-3" role="alert">{deleteError}</p>}
         {saveError && <p className="alert-error mb-3" role="alert">{saveError}</p>}

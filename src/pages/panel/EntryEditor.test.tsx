@@ -40,6 +40,8 @@ beforeEach(() => {
     } };
     if (request.type === 'getTotpConfig') return { ok: true, config: null };
     if (request.type === 'getEntryNotes') return { ok: true, notes: '' };
+    if (request.type === 'getEntryHistoryCount') return { ok: true, count: 0 };
+    if (request.type === 'getEntryHistory') return { ok: true, history: { revision: 'r0', versions: [] } };
     if (request.type === 'previewTotp') return {
       ok: true, code: '123456', period: 30, expiresAt: Date.now() + 30_000,
     };
@@ -208,6 +210,95 @@ function pickAttachment(name: string, content: string) {
   return file;
 }
 
+test('history loads details on demand, masks secrets, compares versions, and reloads the editor on restore', async () => {
+  const original = mocks.sendToSW.getMockImplementation()!;
+  const onChanged = vi.fn();
+  let restored = false;
+  mocks.sendToSW.mockImplementation((req: { type: string; compareIndex?: number }) => {
+    if (req.type === 'getEntryHistoryCount') return { ok: true, count: 2 };
+    if (req.type === 'getEntryHistory') return { ok: true, history: { revision: 'r1', versions: [
+      { index: 1, modified: 2000, changes: ['Password'] }, { index: 0, modified: 1000, changes: ['Title'] },
+    ] } };
+    if (req.type === 'getEntryHistoryVersion') return { ok: true, rows: [
+      { label: 'Title', previous: 'Old title', current: req.compareIndex === 0 ? 'First title' : 'Acme', secret: false, changed: true },
+      { label: 'Password', previous: 'old secret', current: 'secret', secret: true, changed: true },
+      { label: 'Notes', previous: 'unchanged notes', current: 'unchanged notes', secret: false, changed: false },
+    ] };
+    if (req.type === 'restoreEntryHistory') { restored = true; return { ok: true }; }
+    if (req.type === 'getEntry' && restored) return { ok: true, entry: { ...entry('entry-1', 'Old title'), password: 'old secret' } };
+    return original(req);
+  });
+  render(editor('entry-1', { onChanged }));
+  const toggle = await screen.findByRole('button', { name: 'History (2)' });
+  expect(mocks.sendToSW).not.toHaveBeenCalledWith(expect.objectContaining({ type: 'getEntryHistory' }));
+  fireEvent.click(toggle);
+  const views = await screen.findAllByRole('button', { name: 'View' });
+  expect(mocks.sendToSW).not.toHaveBeenCalledWith(expect.objectContaining({ type: 'getEntryHistoryVersion' }));
+  fireEvent.click(views[0]);
+  expect(await screen.findByText('unchanged notes')).toBeVisible();
+  expect(screen.queryByText('old secret')).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: 'Show historical Password' }));
+  expect(screen.getByText('old secret')).toBeVisible();
+  fireEvent.click(screen.getByRole('button', { name: 'Copy historical Password' }));
+  expect(mocks.copyWithClear).toHaveBeenCalledWith('old secret', 30);
+  fireEvent.click(screen.getByRole('button', { name: 'Compare' }));
+  expect(screen.queryByText('old secret')).not.toBeInTheDocument();
+  expect(screen.queryByText('unchanged notes')).not.toBeInTheDocument();
+  fireEvent.change(screen.getByLabelText('Compare with'), { target: { value: '0' } });
+  expect(await screen.findByText('First title')).toBeVisible();
+  const restore = screen.getByRole('button', { name: 'Restore this version' });
+  const username = screen.getByLabelText('Username');
+  fireEvent.change(username, { target: { value: 'draft' } });
+  expect(restore).toBeDisabled();
+  fireEvent.change(username, { target: { value: 'alice' } });
+  const confirm = vi.spyOn(window, 'confirm').mockReturnValueOnce(false).mockReturnValueOnce(true);
+  try {
+    fireEvent.click(restore);
+    expect(restored).toBe(false);
+    fireEvent.click(restore);
+  } finally { confirm.mockRestore(); }
+  expect(await screen.findByDisplayValue('Old title')).toBeVisible();
+  expect(screen.getByDisplayValue('old secret')).toHaveAttribute('type', 'password');
+  expect(onChanged).toHaveBeenCalledOnce();
+  expect(mocks.sendToSW).toHaveBeenCalledWith({ type: 'restoreEntryHistory', entryId: 'entry-1', revision: 'r1', index: 1 });
+});
+
+test('a late version preview cannot show secrets on another selection', async () => {
+  const original = mocks.sendToSW.getMockImplementation()!;
+  const held = deferred<unknown>();
+  mocks.sendToSW.mockImplementation((req: { type: string; entryId: string }) => {
+    if (req.type === 'getEntryHistory' && req.entryId === 'A') return { ok: true, history: {
+      revision: 'r1', versions: [{ index: 0, modified: null, changes: ['Notes'] }],
+    } };
+    if (req.type === 'getEntryHistoryVersion') return held.promise;
+    return original(req);
+  });
+  const view = render(editor('A'));
+  fireEvent.click(await screen.findByRole('button', { name: /^History/ }));
+  fireEvent.click(await screen.findByRole('button', { name: 'View' }));
+  await screen.findByText('Loading version…');
+  view.rerender(editor('B'));
+  fireEvent.click(await screen.findByRole('button', { name: /^History/ }));
+  expect(await screen.findByText('No previous versions.')).toBeVisible();
+  await act(async () => { held.resolve({ ok: true, rows: [{ label: 'Notes', previous: 'private A' }] }); });
+  expect(screen.queryByText('private A')).not.toBeInTheDocument();
+});
+
+test('an Apply with attachments and fields uses one distinct history edit id per click', async () => {
+  const onChanged = vi.fn();
+  render(editor('entry-1', { onChanged }));
+  const apply = await screen.findByRole('button', { name: 'Apply changes' });
+  for (let count = 1; count <= 2; count++) {
+    pickAttachment(`file-${count}.txt`, String(count));
+    fireEvent.change(screen.getByLabelText('Username'), { target: { value: String(count) } });
+    fireEvent.click(apply);
+    await waitFor(() => expect(onChanged).toHaveBeenCalledTimes(count));
+  }
+  const ids = mocks.sendToSW.mock.calls.filter(([r]) => ['addAttachment', 'updateEntry'].includes(r.type)).map(([r]) => r.editId);
+  expect(ids).toEqual([expect.any(String), ids[0], expect.any(String), ids[2]]);
+  expect(ids[0]).not.toBe(ids[2]);
+});
+
 test('an attachment alone enables Apply changes and leaves Notes untouched', async () => {
   replyWithNotes('original');
   const onChanged = vi.fn();
@@ -258,7 +349,7 @@ test('same-size replacements and later removals each enable Apply', async () => 
   expect(mocks.downloadBlob).toHaveBeenCalledWith('doc.txt', replacement);
   fireEvent.click(apply);
   await waitFor(() => expect(onChanged).toHaveBeenCalledTimes(2));
-  expect(mocks.sendToSW).toHaveBeenLastCalledWith({
+  expect(mocks.sendToSW).toHaveBeenCalledWith({
     type: 'addAttachment', entryId: 'entry-1', name: 'doc.txt', data: btoa('new'),
   });
   expect(apply).toBeDisabled();
@@ -272,7 +363,8 @@ test('same-size replacements and later removals each enable Apply', async () => 
   expect(mocks.sendToSW).not.toHaveBeenCalledWith(expect.objectContaining({ type: 'removeAttachment' }));
   fireEvent.click(apply);
   await waitFor(() => expect(onChanged).toHaveBeenCalledTimes(3));
-  expect(mocks.sendToSW).toHaveBeenLastCalledWith({ type: 'removeAttachment', entryId: 'entry-1', name: 'doc.txt' });
+  expect(mocks.sendToSW).toHaveBeenCalledWith({ type: 'removeAttachment', entryId: 'entry-1', name: 'doc.txt' });
+  expect(mocks.sendToSW).toHaveBeenLastCalledWith({ type: 'getEntryHistoryCount', entryId: 'entry-1' });
   expect(apply).toBeDisabled();
 });
 
